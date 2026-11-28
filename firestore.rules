@@ -120,9 +120,88 @@ service cloud.firestore {
       return url is string && (url.matches("^https://.*") || url.matches("^http://.*") || url.matches("^data:image/.*") || url.matches("^/.*"));
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     // ===============================================================
     // Domain Validators
     // ===============================================================
+
+    function isValidCVExperience(data) {
+      let allowed = [
+        'jobTitle', 'employer', 'startDate', 'endDate', 'isCurrent',
+        'location', 'description', 'achievements', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(['jobTitle', 'employer', 'startDate']) &&
+             data.keys().hasOnly(allowed) &&
+             data.jobTitle is string && data.jobTitle.size() > 0 && data.jobTitle.size() <= 200 &&
+             data.employer is string && data.employer.size() > 0 && data.employer.size() <= 200 &&
+             data.startDate is string && data.startDate.size() <= 40 &&
+             (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 40)) &&
+             (!('isCurrent' in data) || data.isCurrent is bool) &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 200)) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 5000)) &&
+             (!('achievements' in data) || (data.achievements is list && data.achievements.size() <= 50)) &&
+             (!('createdAt' in data) || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidCVDocument(data) {
+      let allowed = [
+        'privateName', 'layout', 'header', 'sections', 'summary',
+        'experiences', 'education', 'skills', 'highlightedAchievements',
+        'projects', 'customSections', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(['privateName', 'layout', 'header', 'sections']) &&
+             data.keys().hasOnly(allowed) &&
+             data.privateName is string && data.privateName.size() > 0 && data.privateName.size() <= 200 &&
+             data.layout in ['chronological', 'skills-focused', 'project-based'] &&
+             data.header is map &&
+             data.sections is list && data.sections.size() <= 25 &&
+             (!('summary' in data) || (data.summary is string && data.summary.size() <= 5000)) &&
+             (!('experiences' in data) || (data.experiences is list && data.experiences.size() <= 50)) &&
+             (!('education' in data) || (data.education is list && data.education.size() <= 30)) &&
+             (!('skills' in data) || (data.skills is list && data.skills.size() <= 40)) &&
+             (!('highlightedAchievements' in data) || (data.highlightedAchievements is list && data.highlightedAchievements.size() <= 30)) &&
+             (!('projects' in data) || (data.projects is list && data.projects.size() <= 40)) &&
+             (!('customSections' in data) || data.customSections is map) &&
+             (!('createdAt' in data) || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidJobApplication(data) {
+      let allowed = [
+        'company', 'companyLogoUrl', 'jobTitle', 'jobPostingUrl', 'dateApplied',
+        'isApplied', 'appliedAt', 'submittedApplication', 'linkedCvId',
+        'linkedCvPrivateName', 'cvSnapshot', 'callbackStatus', 'callbackDate',
+        'callbackNotes', 'interviews', 'offerOutcome', 'offerDate',
+        'offerDecisionDate', 'offerNotes', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(['company', 'jobTitle', 'dateApplied', 'callbackStatus', 'offerOutcome']) &&
+             data.keys().hasOnly(allowed) &&
+             data.company is string && data.company.size() > 0 && data.company.size() <= 200 &&
+             data.jobTitle is string && data.jobTitle.size() > 0 && data.jobTitle.size() <= 200 &&
+             data.dateApplied is string && data.dateApplied.size() <= 40 &&
+             data.callbackStatus in ['awaiting', 'received', 'closed_no_callback'] &&
+             data.offerOutcome in ['none', 'offer_received', 'accepted', 'declined', 'closed_no_offer'] &&
+             (!('companyLogoUrl' in data) || (data.companyLogoUrl == "" || (isValidUrl(data.companyLogoUrl) && data.companyLogoUrl.size() <= 1000))) &&
+             (!('jobPostingUrl' in data) || (data.jobPostingUrl == "" || (isValidUrl(data.jobPostingUrl) && data.jobPostingUrl.size() <= 1000))) &&
+             (!('isApplied' in data) || data.isApplied is bool) &&
+             (!('appliedAt' in data) || (data.appliedAt is string && data.appliedAt.size() <= 60)) &&
+             (!('submittedApplication' in data) || data.submittedApplication is map) &&
+             (!('linkedCvId' in data) || (data.linkedCvId is string && data.linkedCvId.size() <= 128)) &&
+             (!('linkedCvPrivateName' in data) || (data.linkedCvPrivateName is string && data.linkedCvPrivateName.size() <= 200)) &&
+             (!('cvSnapshot' in data) || data.cvSnapshot == null || data.cvSnapshot is map) &&
+             (!('callbackDate' in data) || (data.callbackDate is string && data.callbackDate.size() <= 40)) &&
+             (!('callbackNotes' in data) || (data.callbackNotes is string && data.callbackNotes.size() <= 2000)) &&
+             (!('interviews' in data) || (data.interviews is list && data.interviews.size() <= 30)) &&
+             (!('offerDate' in data) || (data.offerDate is string && data.offerDate.size() <= 40)) &&
+             (!('offerDecisionDate' in data) || (data.offerDecisionDate is string && data.offerDecisionDate.size() <= 40)) &&
+             (!('offerNotes' in data) || (data.offerNotes is string && data.offerNotes.size() <= 2000)) &&
+             (!('createdAt' in data) || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
 
     function isValidHealthLog(data) {
       return data.keys().hasAll(['userId', 'date', 'weight']) &&
@@ -705,6 +784,30 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create, update: if isAdmin() && isValidMembershipRole(request.resource.data);
       allow delete: if isAdmin();
+    }
+
+    match /cv_experiences/{experienceId} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() && isValidId(experienceId);
+      allow create: if isAdmin() && isValidId(experienceId) && isValidCVExperience(request.resource.data);
+      allow update: if isAdmin() && isValidId(experienceId) && isValidCVExperience(request.resource.data);
+      allow delete: if isAdmin() && isValidId(experienceId);
+    }
+
+    match /cv_documents/{cvId} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() && isValidId(cvId);
+      allow create: if isAdmin() && isValidId(cvId) && isValidCVDocument(request.resource.data);
+      allow update: if isAdmin() && isValidId(cvId) && isValidCVDocument(request.resource.data);
+      allow delete: if isAdmin() && isValidId(cvId);
+    }
+
+    match /job_applications/{applicationId} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() && isValidId(applicationId);
+      allow create: if isAdmin() && isValidId(applicationId) && isValidJobApplication(request.resource.data);
+      allow update: if isAdmin() && isValidId(applicationId) && isValidJobApplication(request.resource.data);
+      allow delete: if isAdmin() && isValidId(applicationId);
     }
   }
 }

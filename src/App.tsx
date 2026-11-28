@@ -2,7 +2,7 @@ import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react
 import { useState, useEffect, createContext, useContext, useRef, lazy, Suspense } from 'react';
 import { auth, onAuthStateChanged, signOut, signInWithPopup, googleProvider, db, collection, onSnapshot, query, orderBy, where, doc, getDocFromServer, setDoc, serverTimestamp, handleFirestoreError, OperationType, getDocs } from './firebase';
 import { motion, AnimatePresence, useMotionValue, useSpring, useMotionTemplate, useScroll, MotionConfig } from 'framer-motion';
-import { LogIn, LogOut, Menu, X, Book, Film, Tv, FileText, Home as HomeIcon, Plus, Trash2, Edit2, Sun, Moon, ArrowUp, Linkedin, Twitter, Github, Mail, Instagram, Facebook, Youtube, Share2, Activity, User, Cloud, Calendar, LayoutDashboard, Loader2, DollarSign, BookOpen, Monitor, Wrench, ChevronDown, Palette } from 'lucide-react';
+import { LogIn, LogOut, Menu, X, Book, Film, Tv, FileText, Home as HomeIcon, Plus, Trash2, Edit2, Sun, Moon, ArrowUp, Linkedin, Twitter, Github, Mail, Instagram, Facebook, Youtube, Share2, Activity, User, Cloud, Calendar, LayoutDashboard, Loader2, DollarSign, BookOpen, Monitor, Wrench, ChevronDown, Palette, Dices } from 'lucide-react';
 import { BlueskyIcon } from './components/Icons';
 import Magnetic from './components/Magnetic';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -30,6 +30,7 @@ const Availability = lazy(() => import('./components/Availability'));
 const FlyBergen = lazy(() => import('./components/FlyBergen'));
 const NotFound = lazy(() => import('./components/NotFound'));
 const RStudioThemeEditor = lazy(() => import('./components/RStudioThemeEditor'));
+const RandomSelector = lazy(() => import('./components/RandomSelector'));
 
 interface Profile {
   name: string;
@@ -194,6 +195,14 @@ const Navbar = ({ user, canViewAdminHealth, hasKiaplayAccess }: { user: any, can
                       >
                         <Palette size={14} />
                         <span>RStudio Theme Editor</span>
+                      </Link>
+                      <Link
+                        to="/tools/random-selector"
+                        onClick={() => setIsToolsOpen(false)}
+                        className="flex items-center space-x-2 px-4 py-2 text-xs text-ink/60 hover:text-accent hover:bg-ink/5 transition-colors"
+                      >
+                        <Dices size={14} />
+                        <span>Random Wheel Selector</span>
                       </Link>
                     </div>
                   </motion.div>
@@ -375,6 +384,29 @@ const Navbar = ({ user, canViewAdminHealth, hasKiaplayAccess }: { user: any, can
                   <span>{link.name}</span>
                 </Link>
               ))}
+              <div className="pt-2 border-t border-ink/5 space-y-3">
+                <p className="text-[10px] font-black uppercase tracking-widest text-ink/40">Tools</p>
+                <Link
+                  to="/tools/rstudio-theme"
+                  onClick={() => setIsOpen(false)}
+                  className={`flex items-center space-x-3 text-xs uppercase tracking-widest ${
+                    location.pathname === '/tools/rstudio-theme' ? 'text-accent font-semibold' : 'text-ink/60'
+                  }`}
+                >
+                  <Palette size={18} />
+                  <span>RStudio Theme Editor</span>
+                </Link>
+                <Link
+                  to="/tools/random-selector"
+                  onClick={() => setIsOpen(false)}
+                  className={`flex items-center space-x-3 text-xs uppercase tracking-widest ${
+                    location.pathname === '/tools/random-selector' ? 'text-accent font-semibold' : 'text-ink/60'
+                  }`}
+                >
+                  <Dices size={18} />
+                  <span>Random Wheel Selector</span>
+                </Link>
+              </div>
               {user ? (
                 <div className="space-y-4">
                   <Link
@@ -669,6 +701,7 @@ const AnimatedRoutes = ({ user, canViewAdminHealth, hasKiaplayAccess, adminUid }
           <Route path="/visiting-card" element={<VisitingCard />} />
           <Route path="/fly-bergen" element={<FlyBergen />} />
           <Route path="/tools/rstudio-theme" element={<PageWrapper><RStudioThemeEditor /></PageWrapper>} />
+          <Route path="/tools/random-selector" element={<PageWrapper><RandomSelector /></PageWrapper>} />
           <Route path="/user/:userId" element={<PageWrapper><UserPage /></PageWrapper>} />
           <Route path="/kiaplay" element={(isAdmin || hasKiaplayAccess) ? <Kiaplay /> : <PageWrapper><Home /></PageWrapper>} />
           {(isAdmin || canViewAdminHealth) && (

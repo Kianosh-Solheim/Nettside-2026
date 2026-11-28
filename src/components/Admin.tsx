@@ -2,13 +2,15 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { collection, db, addDoc, updateDoc, deleteDoc, doc, query, orderBy, onSnapshot, serverTimestamp, signInWithPopup, googleProvider, auth, storage, ref, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject, handleFirestoreError, OperationType, getDocs, listAll, getMetadata, getDocFromServer } from '../firebase';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Trash2, Edit2, Save, X, LogIn, AlertCircle, CheckCircle2, Search, Book as BookIcon, Film, Tv, Loader2, Upload, File as FileIcon, Image as ImageIcon, Copy, ExternalLink as ExternalLinkIcon, ArrowUpDown, Mail, Briefcase, GraduationCap, Heart, Calendar as CalendarIcon, RefreshCcw, Users, User, Check, Share2, MailOpen, XCircle, BookOpen, Activity, Globe } from 'lucide-react';
+import { Plus, Trash2, Edit2, Save, X, LogIn, AlertCircle, CheckCircle2, Search, Book as BookIcon, Film, Tv, Loader2, Upload, File as FileIcon, Image as ImageIcon, Copy, ExternalLink as ExternalLinkIcon, ArrowUpDown, Mail, Briefcase, GraduationCap, Heart, Calendar as CalendarIcon, RefreshCcw, Users, User, Check, Share2, MailOpen, XCircle, BookOpen, Activity, Globe, Layers } from 'lucide-react';
 import Button from './ui/Button';
 import RichTextEditor from './ui/RichTextEditor';
 import MeasuredWords from './MeasuredWords';
 import Memberships from './Memberships';
 import Recommendations from './Recommendations';
 import PrivateRecommendations from './PrivateRecommendations';
+import { CVBuilderTab } from './career/CVBuilderTab';
+import { JobTrackerTab } from './career/JobTrackerTab';
 
 const CV_CATEGORIES = [
   { title: 'Work Experience', icon: Briefcase },
@@ -117,7 +119,7 @@ interface PageStat {
 }
 
 export default function Admin({ user }: { user: any }) {
-  const [activeTab, setActiveTab] = useState<'oversikt' | 'recommendations' | 'private-recommendations' | 'cv' | 'socials' | 'files' | 'messages' | 'integrations' | 'users' | 'meetings' | 'measured-words' | 'memberships' | 'writings'>('oversikt');
+  const [activeTab, setActiveTab] = useState<'oversikt' | 'recommendations' | 'private-recommendations' | 'cv' | 'cv-builder' | 'job-tracker' | 'socials' | 'files' | 'messages' | 'integrations' | 'users' | 'meetings' | 'measured-words' | 'memberships' | 'writings'>('oversikt');
   const [pageStats, setPageStats] = useState<PageStat[]>([]);
   const [pageVisits, setPageVisits] = useState<any[]>([]);
   const [metricsTimeFilter, setMetricsTimeFilter] = useState<'all' | 'month' | 'week' | 'day'>('all');
@@ -261,7 +263,7 @@ export default function Admin({ user }: { user: any }) {
 
   // Profile is used in oversikt and for default author in writings
   useEffect(() => {
-    if (!isAdmin || (activeTab !== 'oversikt' && activeTab !== 'writings')) return;
+    if (!isAdmin || (activeTab !== 'oversikt' && activeTab !== 'writings' && activeTab !== 'cv' && activeTab !== 'cv-builder' && activeTab !== 'job-tracker')) return;
     const unsubscribeProfile = onSnapshot(collection(db, 'profile'), (snapshot) => {
       if (!snapshot.empty) {
         setProfile({ ...snapshot.docs[0].data(), id: snapshot.docs[0].id } as any);
@@ -1635,7 +1637,9 @@ export default function Admin({ user }: { user: any }) {
                   { id: 'oversikt', label: 'Oversikt' },
                   { id: 'recommendations', label: 'Public Recommendations' },
                   { id: 'private-recommendations', label: 'Private Recs (/a)' },
-                  { id: 'cv', label: 'CV Editor' },
+                  { id: 'cv', label: 'Public CV' },
+                  { id: 'cv-builder', label: 'CV Builder' },
+                  { id: 'job-tracker', label: 'Job Tracker' },
                   { id: 'socials', label: 'Socials' },
                   { id: 'files', label: 'Files' },
                   { id: 'messages', label: 'Messages', count: messages.filter(m => !m.read).length },
@@ -1660,7 +1664,9 @@ export default function Admin({ user }: { user: any }) {
                 { id: 'oversikt', label: 'Oversikt', icon: Activity },
                 { id: 'recommendations', label: 'Public Recs', icon: BookIcon },
                 { id: 'private-recommendations', label: 'Private Recs (/a)', icon: Film },
-                { id: 'cv', label: 'CV Editor', icon: User },
+                { id: 'cv', label: 'Public CV', icon: User },
+                { id: 'cv-builder', label: 'CV Builder', icon: Layers },
+                { id: 'job-tracker', label: 'Job Tracker', icon: Briefcase },
                 { id: 'socials', label: 'Socials', icon: Share2 },
                 { id: 'files', label: 'File Library', icon: ImageIcon },
                 { id: 'messages', label: 'Messages', icon: Mail, count: messages.filter(m => !m.read).length },
@@ -2350,6 +2356,10 @@ export default function Admin({ user }: { user: any }) {
             </div>
           </div>
         </div>
+      ) : activeTab === 'cv-builder' ? (
+        <CVBuilderTab profile={profile} />
+      ) : activeTab === 'job-tracker' ? (
+        <JobTrackerTab />
       ) : activeTab === 'socials' ? (
         <div className="max-w-5xl mx-auto space-y-12">
           <div className="bg-surface p-8 md:p-12 rounded-[48px] border border-ink/5 shadow-sm relative overflow-hidden group">

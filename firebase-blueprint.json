@@ -530,6 +530,74 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "slug", "content", "status"]
+    },
+    "CVExperience": {
+      "title": "CVExperience",
+      "description": "Reusable work experience role stored in the admin experience library.",
+      "type": "object",
+      "properties": {
+        "jobTitle": { "type": "string", "maxLength": 200 },
+        "employer": { "type": "string", "maxLength": 200 },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "isCurrent": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "achievements": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobTitle", "employer", "startDate"]
+    },
+    "CVDocument": {
+      "title": "CVDocument",
+      "description": "Tailored CV document managed privately in the admin CV builder.",
+      "type": "object",
+      "properties": {
+        "privateName": { "type": "string", "maxLength": 200 },
+        "layout": { "type": "string", "enum": ["chronological", "skills-focused", "project-based"] },
+        "header": { "type": "object" },
+        "sections": { "type": "array" },
+        "summary": { "type": "string", "maxLength": 5000 },
+        "experiences": { "type": "array" },
+        "education": { "type": "array" },
+        "skills": { "type": "array" },
+        "highlightedAchievements": { "type": "array" },
+        "projects": { "type": "array" },
+        "customSections": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["privateName", "layout", "header", "sections"]
+    },
+    "JobApplication": {
+      "title": "JobApplication",
+      "description": "Tracked job application with submitted application, immutable CV snapshot, callback, interview rounds, and offer outcome.",
+      "type": "object",
+      "properties": {
+        "company": { "type": "string", "maxLength": 200 },
+        "companyLogoUrl": { "type": "string", "maxLength": 1000 },
+        "jobTitle": { "type": "string", "maxLength": 200 },
+        "jobPostingUrl": { "type": "string", "maxLength": 1000 },
+        "dateApplied": { "type": "string", "maxLength": 40 },
+        "isApplied": { "type": "boolean" },
+        "appliedAt": { "type": "string", "maxLength": 60 },
+        "submittedApplication": { "type": "object" },
+        "linkedCvId": { "type": "string", "maxLength": 128 },
+        "linkedCvPrivateName": { "type": "string", "maxLength": 200 },
+        "cvSnapshot": { "type": "object" },
+        "callbackStatus": { "type": "string", "enum": ["awaiting", "received", "closed_no_callback"] },
+        "callbackDate": { "type": "string", "maxLength": 40 },
+        "callbackNotes": { "type": "string", "maxLength": 2000 },
+        "interviews": { "type": "array" },
+        "offerOutcome": { "type": "string", "enum": ["none", "offer_received", "accepted", "declined", "closed_no_offer"] },
+        "offerDate": { "type": "string", "maxLength": 40 },
+        "offerDecisionDate": { "type": "string", "maxLength": 40 },
+        "offerNotes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["company", "jobTitle", "dateApplied", "callbackStatus", "offerOutcome"]
     }
   },
   "firestore": {
@@ -556,6 +624,18 @@
     "/cv/{sectionId}": {
       "schema": "CVSection",
       "description": "CV sections and items."
+    },
+    "/cv_experiences/{experienceId}": {
+      "schema": "CVExperience",
+      "description": "Admin-only reusable work experience library."
+    },
+    "/cv_documents/{cvId}": {
+      "schema": "CVDocument",
+      "description": "Admin-only tailored CV documents."
+    },
+    "/job_applications/{applicationId}": {
+      "schema": "JobApplication",
+      "description": "Admin-only job application records and CV snapshots."
     },
     "/profile/{profileId}": {
       "schema": "Profile",
