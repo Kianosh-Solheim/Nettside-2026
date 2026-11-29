@@ -2,7 +2,7 @@ import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react
 import { useState, useEffect, createContext, useContext, useRef, lazy, Suspense } from 'react';
 import { auth, onAuthStateChanged, signOut, signInWithPopup, googleProvider, db, collection, onSnapshot, query, orderBy, where, doc, getDocFromServer, setDoc, serverTimestamp, handleFirestoreError, OperationType, getDocs } from './firebase';
 import { motion, AnimatePresence, useMotionValue, useSpring, useMotionTemplate, useScroll, MotionConfig } from 'framer-motion';
-import { LogIn, LogOut, Menu, X, Book, Film, Tv, FileText, Home as HomeIcon, Plus, Trash2, Edit2, Sun, Moon, ArrowUp, Linkedin, Twitter, Github, Mail, Instagram, Facebook, Youtube, Share2, Activity, User, Cloud, Calendar, LayoutDashboard, Loader2, DollarSign, BookOpen, Monitor, Wrench, ChevronDown, Palette, Dices } from 'lucide-react';
+import { LogIn, LogOut, Menu, X, Book, Film, Tv, FileText, Home as HomeIcon, Plus, Trash2, Edit2, Sun, Moon, ArrowUp, Linkedin, Twitter, Github, Mail, Instagram, Facebook, Youtube, Share2, Activity, User, Cloud, Calendar, LayoutDashboard, Loader2, DollarSign, BookOpen, Monitor, Wrench, ChevronDown, Palette, Dices, Scale, Gift } from 'lucide-react';
 import { BlueskyIcon } from './components/Icons';
 import Magnetic from './components/Magnetic';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -27,10 +27,11 @@ const Kiaplay = lazy(() => import('./components/Kiaplay'));
 const VisitingCard = lazy(() => import('./components/VisitingCard'));
 const SampolDashboard = lazy(() => import('./components/SampolDashboard'));
 const Availability = lazy(() => import('./components/Availability'));
-const FlyBergen = lazy(() => import('./components/FlyBergen'));
 const NotFound = lazy(() => import('./components/NotFound'));
 const RStudioThemeEditor = lazy(() => import('./components/RStudioThemeEditor'));
 const RandomSelector = lazy(() => import('./components/RandomSelector'));
+const ElectoralLab = lazy(() => import('./components/ElectoralLab'));
+const GiftUnboxPage = lazy(() => import('./components/GiftUnboxPage'));
 
 interface Profile {
   name: string;
@@ -204,6 +205,14 @@ const Navbar = ({ user, canViewAdminHealth, hasKiaplayAccess }: { user: any, can
                         <Dices size={14} />
                         <span>Random Wheel Selector</span>
                       </Link>
+                      <Link
+                        to="/tools/electoral-lab"
+                        onClick={() => setIsToolsOpen(false)}
+                        className="flex items-center space-x-2 px-4 py-2 text-xs text-ink/60 hover:text-accent hover:bg-ink/5 transition-colors"
+                      >
+                        <Scale size={14} />
+                        <span>Seat &amp; Coalition Lab</span>
+                      </Link>
                     </div>
                   </motion.div>
                 )}
@@ -265,6 +274,14 @@ const Navbar = ({ user, canViewAdminHealth, hasKiaplayAccess }: { user: any, can
                         >
                           <User size={14} />
                           <span>My Page</span>
+                        </Link>
+                        <Link
+                          to="/gifts"
+                          onClick={() => setIsProfileOpen(false)}
+                          className="flex items-center space-x-2 px-4 py-2 text-xs text-ink/60 hover:text-accent hover:bg-ink/5 transition-colors"
+                        >
+                          <Gift size={14} />
+                          <span>My Gifts</span>
                         </Link>
                         {isAdmin && (
                           <Link
@@ -406,6 +423,16 @@ const Navbar = ({ user, canViewAdminHealth, hasKiaplayAccess }: { user: any, can
                   <Dices size={18} />
                   <span>Random Wheel Selector</span>
                 </Link>
+                <Link
+                  to="/tools/electoral-lab"
+                  onClick={() => setIsOpen(false)}
+                  className={`flex items-center space-x-3 text-xs uppercase tracking-widest ${
+                    location.pathname === '/tools/electoral-lab' ? 'text-accent font-semibold' : 'text-ink/60'
+                  }`}
+                >
+                  <Scale size={18} />
+                  <span>Seat &amp; Coalition Lab</span>
+                </Link>
               </div>
               {user ? (
                 <div className="space-y-4">
@@ -416,6 +443,14 @@ const Navbar = ({ user, canViewAdminHealth, hasKiaplayAccess }: { user: any, can
                   >
                     <User size={18} />
                     <span>My Page</span>
+                  </Link>
+                  <Link
+                    to="/gifts"
+                    onClick={() => setIsOpen(false)}
+                    className="flex items-center space-x-3 text-xs uppercase tracking-widest text-ink/60"
+                  >
+                    <Gift size={18} />
+                    <span>My Gifts</span>
                   </Link>
                   {isAdmin && (
                     <Link
@@ -527,13 +562,12 @@ const Footer = ({ socials }: { socials: Social[] }) => {
             {(profile.name || 'Kianosh F. Solheim').split(' ').map(n => n[0]).join('. ')}
           </div>
           <div className="flex flex-wrap justify-center gap-x-8 gap-y-4">
-            {['Home', 'Recommendations', 'CV', 'Writings', 'Fly-Bergen', 'Contact', 'SAMPOL-Dashboard'].map((item) => (
+            {['Home', 'Recommendations', 'CV', 'Writings', 'Contact', 'SAMPOL-Dashboard'].map((item) => (
               <Link
                 key={item}
                 to={
                   item === 'Home' ? '/' : 
                   item === 'SAMPOL-Dashboard' ? '/sampol-dashboard' : 
-                  item === 'Fly-Bergen' ? '/fly-bergen' :
                   `/${item.toLowerCase()}`
                 }
                 className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors"
@@ -699,10 +733,12 @@ const AnimatedRoutes = ({ user, canViewAdminHealth, hasKiaplayAccess, adminUid }
           <Route path="/dashboard" element={isAdmin ? <PageWrapper><Dashboard /></PageWrapper> : <PageWrapper><Home /></PageWrapper>} />
           <Route path="/sampol-dashboard" element={<PageWrapper><SampolDashboard /></PageWrapper>} />
           <Route path="/visiting-card" element={<VisitingCard />} />
-          <Route path="/fly-bergen" element={<FlyBergen />} />
           <Route path="/tools/rstudio-theme" element={<PageWrapper><RStudioThemeEditor /></PageWrapper>} />
           <Route path="/tools/random-selector" element={<PageWrapper><RandomSelector /></PageWrapper>} />
+          <Route path="/tools/electoral-lab" element={<PageWrapper><ElectoralLab /></PageWrapper>} />
           <Route path="/user/:userId" element={<PageWrapper><UserPage /></PageWrapper>} />
+          <Route path="/gifts" element={<PageWrapper><GiftUnboxPage /></PageWrapper>} />
+          <Route path="/gift/:giftId" element={<PageWrapper><GiftUnboxPage /></PageWrapper>} />
           <Route path="/kiaplay" element={(isAdmin || hasKiaplayAccess) ? <Kiaplay /> : <PageWrapper><Home /></PageWrapper>} />
           {(isAdmin || canViewAdminHealth) && (
             <Route path="/health" element={<PageWrapper><HealthTracker user={user} canViewAdminHealth={canViewAdminHealth} adminUid={adminUid} /></PageWrapper>} />

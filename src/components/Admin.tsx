@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { collection, db, addDoc, updateDoc, deleteDoc, doc, query, orderBy, onSnapshot, serverTimestamp, signInWithPopup, googleProvider, auth, storage, ref, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject, handleFirestoreError, OperationType, getDocs, listAll, getMetadata, getDocFromServer } from '../firebase';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Trash2, Edit2, Save, X, LogIn, AlertCircle, CheckCircle2, Search, Book as BookIcon, Film, Tv, Loader2, Upload, File as FileIcon, Image as ImageIcon, Copy, ExternalLink as ExternalLinkIcon, ArrowUpDown, Mail, Briefcase, GraduationCap, Heart, Calendar as CalendarIcon, RefreshCcw, Users, User, Check, Share2, MailOpen, XCircle, BookOpen, Activity, Globe, Layers } from 'lucide-react';
+import { Plus, Trash2, Edit2, Save, X, LogIn, AlertCircle, CheckCircle2, Search, Book as BookIcon, Film, Tv, Loader2, Upload, File as FileIcon, Image as ImageIcon, Copy, ExternalLink as ExternalLinkIcon, ArrowUpDown, Mail, Briefcase, GraduationCap, Heart, Calendar as CalendarIcon, RefreshCcw, Users, User, Check, Share2, MailOpen, XCircle, BookOpen, Activity, Globe, Layers, Gift } from 'lucide-react';
 import Button from './ui/Button';
 import RichTextEditor from './ui/RichTextEditor';
 import MeasuredWords from './MeasuredWords';
@@ -11,6 +11,7 @@ import Recommendations from './Recommendations';
 import PrivateRecommendations from './PrivateRecommendations';
 import { CVBuilderTab } from './career/CVBuilderTab';
 import { JobTrackerTab } from './career/JobTrackerTab';
+import { DigitalGiftsTab } from './admin/DigitalGiftsTab';
 
 const CV_CATEGORIES = [
   { title: 'Work Experience', icon: Briefcase },
@@ -119,7 +120,8 @@ interface PageStat {
 }
 
 export default function Admin({ user }: { user: any }) {
-  const [activeTab, setActiveTab] = useState<'oversikt' | 'recommendations' | 'private-recommendations' | 'cv' | 'cv-builder' | 'job-tracker' | 'socials' | 'files' | 'messages' | 'integrations' | 'users' | 'meetings' | 'measured-words' | 'memberships' | 'writings'>('oversikt');
+  const [activeTab, setActiveTab] = useState<'oversikt' | 'recommendations' | 'private-recommendations' | 'cv' | 'cv-builder' | 'job-tracker' | 'socials' | 'files' | 'messages' | 'integrations' | 'users' | 'gifts' | 'meetings' | 'measured-words' | 'memberships' | 'writings'>('oversikt');
+  const [preselectedGiftRecipientUid, setPreselectedGiftRecipientUid] = useState<string | null>(null);
   const [pageStats, setPageStats] = useState<PageStat[]>([]);
   const [pageVisits, setPageVisits] = useState<any[]>([]);
   const [metricsTimeFilter, setMetricsTimeFilter] = useState<'all' | 'month' | 'week' | 'day'>('all');
@@ -1648,6 +1650,7 @@ export default function Admin({ user }: { user: any }) {
                   { id: 'measured-words', label: 'Measured Words' },
                   { id: 'writings', label: 'Writings Editor' },
                   { id: 'integrations', label: 'Integrations' },
+                  { id: 'gifts', label: 'Digital Gifts' },
                   { id: 'users', label: 'Users' }
                 ].map((tab) => (
                   <option key={tab.id} value={tab.id} className="bg-surface text-ink">
@@ -1675,6 +1678,7 @@ export default function Admin({ user }: { user: any }) {
                 { id: 'measured-words', label: 'Measured Words', icon: Edit2 },
                 { id: 'integrations', label: 'Integrations', icon: RefreshCcw },
                 { id: 'writings', label: 'Writings Editor', icon: BookOpen },
+                { id: 'gifts', label: 'Digital Gifts', icon: Gift },
                 { id: 'users', label: 'User Directory', icon: User }
               ].map((tab) => (
                 <button
@@ -2504,6 +2508,11 @@ export default function Admin({ user }: { user: any }) {
             )}
           </div>
         </div>
+      ) : activeTab === 'gifts' ? (
+        <DigitalGiftsTab
+          preselectedRecipientUid={preselectedGiftRecipientUid}
+          onClearPreselectedRecipient={() => setPreselectedGiftRecipientUid(null)}
+        />
       ) : activeTab === 'users' ? (
         <div className="space-y-12 max-w-5xl mx-auto">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-8 px-4">
@@ -2570,6 +2579,18 @@ export default function Admin({ user }: { user: any }) {
                       </div>
                     </div>
                     <div className="flex items-center space-x-4">
+                      <Button
+                        onClick={() => {
+                          setPreselectedGiftRecipientUid(u.id);
+                          setActiveTab('gifts');
+                        }}
+                        variant="ghost"
+                        size="sm"
+                        magnetic={true}
+                        className="w-12 h-12 p-0 bg-paper border border-ink/5 rounded-2xl text-ink/40 hover:text-accent hover:shadow-xl transition-all"
+                        title="Send Digital Gift"
+                        icon={Gift}
+                      />
                       <Button
                         to={`/user/${u.id}`}
                         variant="ghost"
@@ -2762,7 +2783,7 @@ export default function Admin({ user }: { user: any }) {
                             value={board.name}
                             onChange={(e) => updateTimetableBoard(board.id, { name: e.target.value })}
                             className="w-full bg-ink/5 p-4 rounded-xl outline-none text-sm"
-                            placeholder="e.g. Bergen Airport"
+                            placeholder="e.g. Bybanen Festplassen"
                           />
                         </div>
                         <div className="space-y-2">
@@ -2777,7 +2798,7 @@ export default function Admin({ user }: { user: any }) {
                       </div>
                       <div className="flex items-center justify-between pt-4 border-t border-ink/5">
                         <div className="flex items-center gap-4">
-                           <span className="text-[10px] text-ink/30 italic">Tip: Use Avinor departure link for live flight status</span>
+                           <span className="text-[10px] text-ink/30 italic">Tip: Use an Entur departure board link for live transit status</span>
                         </div>
                         <Button 
                           onClick={() => deleteTimetableBoard(board.id)} 

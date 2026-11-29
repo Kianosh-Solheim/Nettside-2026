@@ -412,16 +412,69 @@
       },
       "required": ["url", "name", "order"]
     },
-    "AirlineLogo": {
-      "title": "Airline Logo",
-      "description": "Custom logo for an airline.",
+    "DigitalGift": {
+      "title": "Digital Gift",
+      "description": "Protected digital audiobook gift (Christmas or Birthday) assigned to a recipient.",
       "type": "object",
       "properties": {
-        "airlineCode": { "type": "string" },
-        "logoData": { "type": "string", "description": "SVG data URL or image URL" },
+        "libraryBookId": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "recipientName": { "type": "string", "maxLength": 200 },
+        "recipientEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "occasion": { "type": "string", "enum": ["christmas", "birthday"] },
+        "title": { "type": "string", "maxLength": 300 },
+        "author": { "type": "string", "maxLength": 200 },
+        "narrator": { "type": "string", "maxLength": 200 },
+        "senderName": { "type": "string", "maxLength": 150 },
+        "message": { "type": "string", "maxLength": 5000 },
+        "coverImageUrl": { "type": "string", "maxLength": 2000 },
+        "epubSourceType": { "type": "string", "enum": ["storage", "external"] },
+        "epubUrl": { "type": "string", "maxLength": 2000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "fileName": { "type": "string", "maxLength": 300 },
+        "fileSizeBytes": { "type": "number" },
+        "hasPassword": { "type": "boolean" },
+        "passwordSalt": { "type": "string", "maxLength": 128 },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["airlineCode", "logoData"]
+      "required": [
+        "recipientUid",
+        "recipientName",
+        "recipientEmail",
+        "occasion",
+        "title",
+        "author",
+        "senderName",
+        "message",
+        "epubSourceType",
+        "epubUrl",
+        "hasPassword"
+      ]
+    },
+    "GiftBook": {
+      "title": "Gift Audiobook Library Entry",
+      "description": "Reusable EPUB audiobook asset stored once and shared across multiple recipient gifts.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 300 },
+        "author": { "type": "string", "maxLength": 200 },
+        "narrator": { "type": "string", "maxLength": 200 },
+        "coverImageUrl": { "type": "string", "maxLength": 2000 },
+        "epubSourceType": { "type": "string", "enum": ["storage", "external"] },
+        "epubUrl": { "type": "string", "maxLength": 2000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "fileName": { "type": "string", "maxLength": 300 },
+        "fileSizeBytes": { "type": "number" },
+        "appleCompatible": { "type": "boolean" },
+        "appleIssues": { "type": "array", "items": { "type": "string" } },
+        "appleCheckedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "author", "epubSourceType", "epubUrl"]
     },
     "Expense": {
       "title": "Expense",
@@ -717,10 +770,6 @@
       "schema": "TimetableBoard",
       "description": "External timetable iframe URLs for the dashboard carousel."
     },
-    "/airline_logos/{airlineCode}": {
-      "schema": "AirlineLogo",
-      "description": "Custom mappings for airline logos."
-    },
     "/expenses/{expenseId}": {
       "schema": "Expense",
       "description": "Tracked business or personal expenses."
@@ -744,6 +793,14 @@
     "/memberships/{membershipId}/roles/{roleId}": {
       "schema": "MembershipRole",
       "description": "Roles held within a specific membership."
+    },
+    "/digital_gifts/{giftId}": {
+      "schema": "DigitalGift",
+      "description": "Protected digital audiobook gifts (EPUB with Media Overlay) for authenticated recipients."
+    },
+    "/gift_books/{bookId}": {
+      "schema": "GiftBook",
+      "description": "Reusable uploaded EPUB audiobooks that can be gifted to multiple recipients without re-uploading."
     }
   }
 }

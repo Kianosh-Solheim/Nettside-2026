@@ -9,5 +9,20 @@ service firebase.storage {
     match /uploads/{allPaths=**} {
       allow read: if true;
     }
+    match /gifts/{recipientUid}/{allPaths=**} {
+      allow read: if request.auth != null &&
+        (request.auth.uid == recipientUid ||
+         request.auth.token.email == "kianoshsolheim@gmail.com" ||
+         request.auth.token.email == "kianosh@solheim.online");
+      allow write, delete: if request.auth != null &&
+        (request.auth.token.email == "kianoshsolheim@gmail.com" ||
+         request.auth.token.email == "kianosh@solheim.online");
+    }
+    match /gift_library/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write, delete: if request.auth != null &&
+        (request.auth.token.email == "kianoshsolheim@gmail.com" ||
+         request.auth.token.email == "kianosh@solheim.online");
+    }
   }
 }

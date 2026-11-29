@@ -81,14 +81,9 @@ export default function SampolDashboard() {
 
   const getIframeUrl = (url: string) => {
     if (!url) return '';
-    // Handle local routes or files
-    if (url.startsWith('/') || url.includes('Fly.html') || url.includes('fly-bergen')) {
+    // Handle local routes
+    if (url.startsWith('/')) {
       return url;
-    }
-    // Avinor specific support: Map official flight status URL to our internal component
-    if (url.includes('avinor.no/flyplass/bergen/flytider')) {
-      const dir = url.toLowerCase().includes('arrival') ? 'A' : 'D';
-      return `/fly-bergen?direction=${dir}`;
     }
     // Entur Tavla specific dark mode parameter
     if (url.includes('vis-tavla.entur.no')) {
@@ -859,7 +854,7 @@ export default function SampolDashboard() {
                       value={boardFormData.url}
                       onChange={(e) => setBoardFormData({ ...boardFormData, url: e.target.value })}
                       className="w-full bg-paper border border-ink/10 rounded-lg p-2.5 text-sm outline-none focus:border-accent"
-                      placeholder="Entur-URL, Avinor-URL eller /fly-bergen"
+                      placeholder="Entur-URL eller lokal sti"
                     />
                   </div>
                 </div>
@@ -1405,7 +1400,7 @@ export default function SampolDashboard() {
                       className="absolute inset-0 w-full h-full border-none"
                       style={{ 
                         pointerEvents: 'auto',
-                        filter: isDark && !board.url.includes('theme=dark') && !board.url.startsWith('/') && !board.url.includes('Fly.html') && !board.url.includes('fly-bergen') ? 'invert(0.9) hue-rotate(180deg) brightness(1.1)' : 'none'
+                        filter: isDark && !board.url.includes('theme=dark') && !board.url.startsWith('/') ? 'invert(0.9) hue-rotate(180deg) brightness(1.1)' : 'none'
                       }}
                       title={board.name}
                     />

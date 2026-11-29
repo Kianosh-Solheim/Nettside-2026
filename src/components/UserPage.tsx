@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
-import { auth, db, doc, onSnapshot, updateDoc, serverTimestamp, handleFirestoreError, OperationType } from '../firebase';
+import { useParams, Link } from 'react-router-dom';
+import { auth, db, doc, collection, query, where, onSnapshot, updateDoc, serverTimestamp, handleFirestoreError, OperationType } from '../firebase';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Calendar, Phone, MapPin, User as UserIcon, Save, Plus, Trash2, Edit2, X, Check, XCircle, Mail } from 'lucide-react';
+import { Calendar, Phone, MapPin, User as UserIcon, Save, Plus, Trash2, Edit2, X, Check, XCircle, Mail, Gift, Snowflake, PartyPopper, ArrowRight, Lock } from 'lucide-react';
 import Button from './ui/Button';
 import PrivateRecommendations from './PrivateRecommendations';
+import { DigitalGift } from '../types/gifts';
 
 interface UserPageData {
   userId: string;
@@ -46,6 +47,7 @@ const UserPage = () => {
   const [contactForm, setContactForm] = useState({ email: '', phone: '', address: '', bio: '' });
   const [meetingForm, setMeetingForm] = useState({ title: '', date: '', notes: '' });
   const [status, setStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
+  const [recipientGifts, setRecipientGifts] = useState<DigitalGift[]>([]);
 
   const isAdmin = currentUser?.email === 'kianoshsolheim@gmail.com' || currentUser?.email === 'kianosh@solheim.online';
   const isOwner = currentUser?.uid === userId;
@@ -85,6 +87,25 @@ const UserPage = () => {
       unsubscribePage();
     };
   }, [userId]);
+
+  useEffect(() => {
+    if (!userId || !currentUser || (!isOwner && !isAdmin)) return;
+    const giftsQuery = query(collection(db, 'digital_gifts'), where('recipientUid', '==', userId));
+    const unsubscribeGifts = onSnapshot(
+      giftsQuery,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DigitalGift, 'id'>),
+        }));
+        setRecipientGifts(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'digital_gifts', true);
+      }
+    );
+    return () => unsubscribeGifts();
+  }, [userId, currentUser, isOwner, isAdmin]);
 
   if (loading) return <div className="flex justify-center items-center h-screen">Loading...</div>;
   if (!pageData && !loading) return <div className="flex justify-center items-center h-screen text-red-500">User page not found.</div>;
@@ -220,6 +241,78 @@ const UserPage = () => {
             </div>
           </div>
         </div>
+
+        {/* Digital Gift Notification Banner */}
+        {recipientGifts.length > 0 && (
+          <div className="mb-10 space-y-3">
+            {recipientGifts.map((gift) => {
+              const isChristmas = gift.occasion === 'christmas';
+              const maskDetails = gift.hasPassword && !gift.openedAt && !isAdmin;
+              return (
+                <Link
+                  key={gift.id}
+                  to={`/gift/${gift.id}`}
+                  className={`block rounded-2xl border p-5 sm:p-6 transition-all group ${
+                    isChristmas
+                      ? 'bg-gradient-to-r from-[#2b1419] via-[#34181e] to-[#1f1617] border-amber-400/30 text-[#f6efe4] hover:border-amber-300/65'
+                      : 'bg-gradient-to-r from-[#192045] via-[#222959] to-[#171c3a] border-indigo-400/35 text-[#f5f7ff] hover:border-amber-300/65'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start sm:items-center gap-4">
+                      <div
+                        className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                          isChristmas
+                            ? 'bg-red-700/70 text-amber-200 border border-amber-300/30'
+                            : 'bg-indigo-600/70 text-amber-200 border border-amber-300/30'
+                        }`}
+                      >
+                        {isChristmas ? <Snowflake size={22} /> : <PartyPopper size={22} />}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-amber-300 font-medium">
+                          <Gift size={13} />
+                          <span>
+                            {gift.openedAt
+                              ? isChristmas
+                                ? 'Julegave fra '
+                                : 'Bursdagsgave fra '
+                              : isChristmas
+                              ? 'Du har fått en julegave fra '
+                              : 'Du har fått en bursdagsgave fra '}
+                            {gift.senderName}
+                          </span>
+                          {gift.hasPassword && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Lock size={11} />
+                                <span>Passordbeskyttet</span>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <h2 className="text-xl sm:text-2xl font-serif font-semibold">
+                          {maskDetails ? 'Trykk her for å åpne gaven din' : gift.title}
+                        </h2>
+                        <p className="text-xs opacity-75">
+                          {maskDetails
+                            ? 'En hemmelig digital gave venter på deg'
+                            : `${gift.author} · Lydbok (EPUB med Media Overlay)`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 text-[#1a0e12] text-xs font-semibold shrink-0 self-start sm:self-center group-hover:bg-amber-300 transition-colors">
+                      <span>{gift.openedAt ? 'Se gave' : 'Åpne gaven'}</span>
+                      <ArrowRight size={14} className="group-hover:translate-x-0.5 transition-transform" />
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
           {/* Contact Info */}

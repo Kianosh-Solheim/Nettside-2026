@@ -6,11 +6,6 @@ service cloud.firestore {
     match /{document=**} {
       allow read, write: if false;
     }
-
-    match /airline_logos/{airlineCode} {
-      allow get, list: if true;
-      allow write: if isAdmin() && isValidAirlineLogo(request.resource.data);
-    }
     // ===============================================================
     //
     // Collection: recommendations
@@ -166,6 +161,69 @@ service cloud.firestore {
              (!('highlightedAchievements' in data) || (data.highlightedAchievements is list && data.highlightedAchievements.size() <= 30)) &&
              (!('projects' in data) || (data.projects is list && data.projects.size() <= 40)) &&
              (!('customSections' in data) || data.customSections is map) &&
+             (!('createdAt' in data) || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidDigitalGift(data) {
+      let allowed = [
+        'libraryBookId', 'recipientUid', 'recipientName', 'recipientEmail', 'occasion',
+        'title', 'author', 'narrator', 'senderName', 'message',
+        'coverImageUrl', 'epubSourceType', 'epubUrl', 'storagePath',
+        'fileName', 'fileSizeBytes', 'hasPassword', 'passwordSalt',
+        'passwordHash', 'openedAt', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll([
+               'recipientUid', 'recipientName', 'recipientEmail', 'occasion',
+               'title', 'author', 'senderName', 'message', 'epubSourceType',
+               'epubUrl', 'hasPassword'
+             ]) &&
+             data.keys().hasOnly(allowed) &&
+             (!('libraryBookId' in data) || (data.libraryBookId is string && data.libraryBookId.size() <= 128)) &&
+             data.recipientUid is string && data.recipientUid.size() > 0 && data.recipientUid.size() <= 128 &&
+             data.recipientName is string && data.recipientName.size() > 0 && data.recipientName.size() <= 200 &&
+             isValidEmail(data.recipientEmail) && data.recipientEmail.size() <= 200 &&
+             data.occasion in ['christmas', 'birthday'] &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
+             data.author is string && data.author.size() > 0 && data.author.size() <= 200 &&
+             (!('narrator' in data) || (data.narrator is string && data.narrator.size() <= 200)) &&
+             data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 150 &&
+             data.message is string && data.message.size() <= 5000 &&
+             (!('coverImageUrl' in data) || data.coverImageUrl == '' || (isValidUrl(data.coverImageUrl) && data.coverImageUrl.size() <= 2000)) &&
+             data.epubSourceType in ['storage', 'external'] &&
+             isValidUrl(data.epubUrl) && data.epubUrl.size() <= 2000 &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 300)) &&
+             (!('fileSizeBytes' in data) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0)) &&
+             data.hasPassword is bool &&
+             (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 128)) &&
+             (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128)) &&
+             (!('openedAt' in data) || data.openedAt == null || data.openedAt is timestamp) &&
+             (!('createdAt' in data) || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidGiftBook(data) {
+      let allowed = [
+        'title', 'author', 'narrator', 'coverImageUrl', 'epubSourceType',
+        'epubUrl', 'storagePath', 'fileName', 'fileSizeBytes',
+        'appleCompatible', 'appleIssues', 'appleCheckedAt',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(['title', 'author', 'epubSourceType', 'epubUrl']) &&
+             data.keys().hasOnly(allowed) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
+             data.author is string && data.author.size() > 0 && data.author.size() <= 200 &&
+             (!('narrator' in data) || (data.narrator is string && data.narrator.size() <= 200)) &&
+             (!('coverImageUrl' in data) || data.coverImageUrl == '' || (isValidUrl(data.coverImageUrl) && data.coverImageUrl.size() <= 2000)) &&
+             data.epubSourceType in ['storage', 'external'] &&
+             isValidUrl(data.epubUrl) && data.epubUrl.size() <= 2000 &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 300)) &&
+             (!('fileSizeBytes' in data) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0)) &&
+             (!('appleCompatible' in data) || data.appleCompatible is bool) &&
+             (!('appleIssues' in data) || (data.appleIssues is list && data.appleIssues.size() <= 10)) &&
+             (!('appleCheckedAt' in data) || data.appleCheckedAt is timestamp) &&
              (!('createdAt' in data) || data.createdAt is timestamp) &&
              (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -435,13 +493,6 @@ service cloud.firestore {
              data.path is string && data.path.size() > 0 && data.path.size() < 500 &&
              data.views is number &&
              data.durationSeconds is number;
-    }
-
-    function isValidAirlineLogo(data) {
-      return data.keys().hasAll(['airlineCode', 'logoData']) &&
-             data.airlineCode is string && data.airlineCode.size() > 0 && data.airlineCode.size() < 10 &&
-             data.logoData is string && data.logoData.size() > 0 && data.logoData.size() < 50000 &&
-             (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidExpense(data) {
@@ -808,6 +859,29 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(applicationId) && isValidJobApplication(request.resource.data);
       allow update: if isAdmin() && isValidId(applicationId) && isValidJobApplication(request.resource.data);
       allow delete: if isAdmin() && isValidId(applicationId);
+    }
+
+    match /digital_gifts/{giftId} {
+      allow list: if isAdmin() || (isAuthenticated() && resource.data.recipientUid == request.auth.uid);
+      allow get: if isValidId(giftId) && (isAdmin() || (isAuthenticated() && resource.data.recipientUid == request.auth.uid));
+      allow create: if isAdmin() && isValidId(giftId) && isValidDigitalGift(request.resource.data);
+      allow update: if isValidId(giftId) && (
+                      (isAdmin() && isValidDigitalGift(request.resource.data)) ||
+                      (isAuthenticated() &&
+                       resource.data.recipientUid == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['openedAt', 'updatedAt']) &&
+                       (!('openedAt' in request.resource.data) || request.resource.data.openedAt is timestamp) &&
+                       (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp))
+                    );
+      allow delete: if isAdmin() && isValidId(giftId);
+    }
+
+    match /gift_books/{bookId} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() && isValidId(bookId);
+      allow create: if isAdmin() && isValidId(bookId) && isValidGiftBook(request.resource.data);
+      allow update: if isAdmin() && isValidId(bookId) && isValidGiftBook(request.resource.data);
+      allow delete: if isAdmin() && isValidId(bookId);
     }
   }
 }

@@ -1,7 +1,15 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import os from "os";
+import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
+import { getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import {
+  convertEpubForAppleBooks,
+  EpubConversionError,
+} from "./server/epubAppleConverter";
 
 // We can read the firebase config to avoid hardcoding
 import fsSync from "fs";
@@ -12,6 +20,21 @@ if (fsSync.existsSync(firebaseConfigPath)) {
 }
 const PROJECT_ID = firebaseConfig.projectId;
 const DATABASE_ID = firebaseConfig.firestoreDatabaseId || "(default)";
+
+const ADMIN_EMAILS = new Set([
+  "kianoshsolheim@gmail.com",
+  "kianosh@solheim.online",
+]);
+
+function getFirebaseAdminAuth() {
+  if (!PROJECT_ID || PROJECT_ID === "remixed-project-id") {
+    return null;
+  }
+  const adminApp = getApps().length
+    ? getApp()
+    : initializeApp({ projectId: PROJECT_ID });
+  return getAuth(adminApp);
+}
 
 async function fetchWritingMeta(slug: string) {
   if (!PROJECT_ID) return null;
@@ -63,6 +86,366 @@ async function startServer() {
       appType: "spa",
     });
   }
+
+  interface EpubConvertJob {
+    id: string;
+    ownerUid: string;
+    workDir: string;
+    inputPath: string;
+    outputPath: string;
+    receivedBytes: number;
+    expectedBytes: number;
+    outputSize: number;
+    status: 'uploading' | 'converting' | 'ready' | 'error';
+    progressMessage: string;
+    changes: string[];
+    transcodedTracks: number;
+    error?: string;
+    createdAt: number;
+  }
+
+  const MAX_EPUB_BYTES = 600 * 1024 * 1024; // 600 MB
+  const EPUB_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB (well under Cloud Run's 32 MiB limit)
+  const EPUB_JOB_TTL_MS = 30 * 60 * 1000; // 30 min
+  const epubConvertJobs = new Map<string, EpubConvertJob>();
+
+  const cleanupEpubJob = async (jobId: string) => {
+    const job = epubConvertJobs.get(jobId);
+    if (!job) return;
+    epubConvertJobs.delete(jobId);
+    await fs.promises.rm(job.workDir, { recursive: true, force: true }).catch(() => {});
+  };
+
+  const cleanupExpiredEpubJobs = () => {
+    const now = Date.now();
+    for (const [id, job] of epubConvertJobs.entries()) {
+      if (now - job.createdAt > EPUB_JOB_TTL_MS) {
+        void cleanupEpubJob(id);
+      }
+    }
+  };
+
+  const verifyAdminCaller = async (
+    req: express.Request,
+    res: express.Response
+  ): Promise<{ uid: string; email: string } | null> => {
+    const adminAuth = getFirebaseAdminAuth();
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase-autentisering er ikke konfigurert.' });
+      return null;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!tokenMatch?.[1]) {
+      res.status(401).json({ error: 'Manglende autentisering.' });
+      return null;
+    }
+
+    try {
+      const decoded = await adminAuth.verifyIdToken(tokenMatch[1]);
+      const email = (decoded.email || '').toLowerCase();
+      if (!email || !ADMIN_EMAILS.has(email)) {
+        res.status(403).json({ error: 'Kun admin kan konvertere lydbøker.' });
+        return null;
+      }
+      return { uid: decoded.uid, email };
+    } catch {
+      res.status(401).json({ error: 'Ugyldig eller utløpt innloggingstoken.' });
+      return null;
+    }
+  };
+
+  // Chunked + async EPUB3 Apple Books converter endpoints (safe for large audiobooks on Cloud Run)
+  app.post('/api/epub/convert-apple/init', express.json({ limit: '64kb' }), async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+    cleanupExpiredEpubJobs();
+
+    const totalBytes = Number(req.body?.totalBytes || 0);
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+      return res.status(400).json({ error: 'Ugyldig filstørrelse for EPUB-filen.' });
+    }
+    if (totalBytes > MAX_EPUB_BYTES) {
+      return res.status(413).json({ error: 'EPUB-filen overstiger maksgrensen på 600 MB.' });
+    }
+
+    const jobId = crypto.randomUUID();
+    const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'epub-job-'));
+    const job: EpubConvertJob = {
+      id: jobId,
+      ownerUid: caller.uid,
+      workDir,
+      inputPath: path.join(workDir, 'input.epub'),
+      outputPath: path.join(workDir, 'output.epub'),
+      receivedBytes: 0,
+      expectedBytes: totalBytes,
+      outputSize: 0,
+      status: 'uploading',
+      progressMessage: 'Forbereder opplasting...',
+      changes: [],
+      transcodedTracks: 0,
+      createdAt: Date.now(),
+    };
+    epubConvertJobs.set(jobId, job);
+
+    return res.json({ jobId, chunkSizeBytes: EPUB_CHUNK_BYTES });
+  });
+
+  app.post('/api/epub/convert-apple/chunk/:jobId', async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+
+    const job = epubConvertJobs.get(req.params.jobId);
+    if (!job || job.ownerUid !== caller.uid) {
+      return res.status(404).json({ error: 'Konverteringsøkten finnes ikke eller er utløpt.' });
+    }
+    if (job.status !== 'uploading') {
+      return res.status(400).json({ error: 'Konverteringsøkten tar ikke imot flere fildeler.' });
+    }
+
+    const MAX_CHUNK_BYTES = 16 * 1024 * 1024;
+    try {
+      const chunkBytes = await new Promise<number>((resolve, reject) => {
+        let received = 0;
+        let aborted = false;
+        const writeStream = fs.createWriteStream(job.inputPath, { flags: 'a' });
+
+        req.on('data', (chunk: Buffer) => {
+          if (aborted) return;
+          received += chunk.length;
+          if (received > MAX_CHUNK_BYTES || job.receivedBytes + received > MAX_EPUB_BYTES) {
+            aborted = true;
+            writeStream.destroy();
+            reject(new EpubConversionError('Fildelen eller EPUB-filen er for stor.', 413));
+            return;
+          }
+          if (!writeStream.write(chunk)) {
+            req.pause();
+            writeStream.once('drain', () => req.resume());
+          }
+        });
+
+        req.on('end', () => {
+          if (aborted) return;
+          writeStream.end(() => resolve(received));
+        });
+
+        req.on('error', (err) => {
+          if (aborted) return;
+          aborted = true;
+          writeStream.destroy();
+          reject(err);
+        });
+
+        writeStream.on('error', (err) => {
+          if (aborted) return;
+          aborted = true;
+          reject(err);
+        });
+      });
+
+      job.receivedBytes += chunkBytes;
+      return res.json({ receivedBytes: job.receivedBytes });
+    } catch (err: any) {
+      if (err instanceof EpubConversionError) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      console.error('Error appending EPUB chunk:', err);
+      return res.status(500).json({ error: 'Kunne ikke motta fildel for konvertering.' });
+    }
+  });
+
+  app.post('/api/epub/convert-apple/start/:jobId', async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+
+    const job = epubConvertJobs.get(req.params.jobId);
+    if (!job || job.ownerUid !== caller.uid) {
+      return res.status(404).json({ error: 'Konverteringsøkten finnes ikke eller er utløpt.' });
+    }
+    if (job.status !== 'uploading') {
+      return res.status(400).json({ error: 'Konverteringen er allerede startet.' });
+    }
+    if (job.receivedBytes === 0) {
+      return res.status(400).json({ error: 'Mottok ingen EPUB-data for konvertering.' });
+    }
+
+    job.status = 'converting';
+    job.progressMessage = 'Starter konvertering for Apple Books...';
+
+    void (async () => {
+      try {
+        const result = await convertEpubForAppleBooks(job.inputPath, (msg) => {
+          job.progressMessage = msg;
+        });
+        await fs.promises.writeFile(job.outputPath, result.outputBuffer);
+        await fs.promises.unlink(job.inputPath).catch(() => {});
+        job.outputSize = result.outputBuffer.length;
+        job.changes = result.changes;
+        job.transcodedTracks = result.transcodedTracks;
+        job.status = 'ready';
+        job.progressMessage = 'Ferdig konvertert for Apple Books!';
+      } catch (err: any) {
+        await fs.promises.unlink(job.inputPath).catch(() => {});
+        job.status = 'error';
+        job.error = err?.message || 'Kunne ikke konvertere EPUB-filen for Apple Books.';
+        if (!(err instanceof EpubConversionError)) {
+          console.error('Error in async EPUB conversion job:', err);
+        }
+      }
+    })();
+
+    return res.status(202).json({ status: 'converting' });
+  });
+
+  app.get('/api/epub/convert-apple/status/:jobId', async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+
+    const job = epubConvertJobs.get(req.params.jobId);
+    if (!job || job.ownerUid !== caller.uid) {
+      return res.status(404).json({ error: 'Konverteringsøkten finnes ikke eller er utløpt.' });
+    }
+
+    return res.json({
+      status: job.status,
+      progressMessage: job.progressMessage,
+      error: job.error,
+      outputSize: job.outputSize,
+      changes: job.changes,
+      transcodedTracks: job.transcodedTracks,
+    });
+  });
+
+  app.get('/api/epub/convert-apple/download/:jobId', async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+
+    const job = epubConvertJobs.get(req.params.jobId);
+    if (!job || job.ownerUid !== caller.uid) {
+      return res.status(404).json({ error: 'Konverteringsøkten finnes ikke eller er utløpt.' });
+    }
+    if (job.status !== 'ready') {
+      return res.status(409).json({ error: 'Konvertert EPUB er ikke klar ennå.' });
+    }
+
+    const offset = Math.max(0, Number(req.query.offset || 0));
+    const requestedLen = Number(req.query.length || EPUB_CHUNK_BYTES);
+    const length = Math.min(EPUB_CHUNK_BYTES, Math.max(1, requestedLen));
+
+    if (offset >= job.outputSize) {
+      return res.status(416).json({ error: 'Ugyldig nedlastingsposisjon.' });
+    }
+
+    const actualLen = Math.min(length, job.outputSize - offset);
+    let handle: fs.promises.FileHandle | null = null;
+    try {
+      handle = await fs.promises.open(job.outputPath, 'r');
+      const buf = Buffer.allocUnsafe(actualLen);
+      const { bytesRead } = await handle.read(buf, 0, actualLen, offset);
+      res.status(200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Total-Size', String(job.outputSize));
+      res.setHeader('Content-Length', String(bytesRead));
+      return res.send(buf.subarray(0, bytesRead));
+    } catch (err) {
+      console.error('Error streaming converted EPUB chunk:', err);
+      return res.status(500).json({ error: 'Kunne ikke laste ned konvertert EPUB-del.' });
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  });
+
+  app.delete('/api/epub/convert-apple/:jobId', async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+
+    const job = epubConvertJobs.get(req.params.jobId);
+    if (job && job.ownerUid === caller.uid) {
+      await cleanupEpubJob(req.params.jobId);
+    }
+    return res.json({ ok: true });
+  });
+
+  // Direct single-request endpoint (for small EPUBs < 25 MB)
+  app.post('/api/epub/convert-apple', async (req, res) => {
+    const caller = await verifyAdminCaller(req, res);
+    if (!caller) return;
+
+    const reqWorkDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'epub-upload-'));
+    const inputPath = path.join(reqWorkDir, 'input.epub');
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let received = 0;
+        let aborted = false;
+        const writeStream = fs.createWriteStream(inputPath);
+
+        req.on('data', (chunk: Buffer) => {
+          if (aborted) return;
+          received += chunk.length;
+          if (received > MAX_EPUB_BYTES) {
+            aborted = true;
+            writeStream.destroy();
+            reject(new EpubConversionError('EPUB-filen overstiger maksgrensen på 600 MB.', 413));
+            return;
+          }
+          if (!writeStream.write(chunk)) {
+            req.pause();
+            writeStream.once('drain', () => req.resume());
+          }
+        });
+
+        req.on('end', () => {
+          if (aborted) return;
+          if (received === 0) {
+            writeStream.destroy();
+            reject(new EpubConversionError('Mottok ingen EPUB-data fra klienten.', 400));
+            return;
+          }
+          writeStream.end(() => resolve());
+        });
+
+        req.on('error', (err) => {
+          if (aborted) return;
+          aborted = true;
+          writeStream.destroy();
+          reject(err);
+        });
+
+        writeStream.on('error', (err) => {
+          if (aborted) return;
+          aborted = true;
+          reject(err);
+        });
+      });
+
+      const result = await convertEpubForAppleBooks(inputPath);
+      const summaryHeader = encodeURIComponent(
+        JSON.stringify({
+          changes: result.changes,
+          transcodedTracks: result.transcodedTracks,
+        })
+      );
+
+      res.status(200);
+      res.setHeader('Content-Type', 'application/epub+zip');
+      res.setHeader('X-Apple-Conversion-Summary', summaryHeader);
+      res.setHeader('Content-Length', String(result.outputBuffer.length));
+      return res.send(result.outputBuffer);
+    } catch (err: any) {
+      if (err instanceof EpubConversionError) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      console.error('Error in /api/epub/convert-apple:', err);
+      return res.status(500).json({
+        error: err?.message || 'Kunne ikke konvertere EPUB-filen for Apple Books.',
+      });
+    } finally {
+      await fs.promises.rm(reqWorkDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 
   // Server-side YouTube search & oEmbed helper to reliably fetch video thumbnails and metadata without API keys or CORS blocks
   app.get('/api/youtube-search', async (req, res) => {
