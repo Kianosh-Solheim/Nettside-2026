@@ -306,7 +306,8 @@ class Mp3WorkerPool {
     sampleRate: number,
     leftPcm: Float32Array,
     rightPcm?: Float32Array,
-    kbps = 128
+    kbps = 128,
+    options?: { skipFlush?: boolean; skipFirstFrame?: boolean }
   ): Promise<Uint8Array> {
     const worker = await this.acquire();
     const jobId = this.nextJobId++;
@@ -343,6 +344,8 @@ class Mp3WorkerPool {
         kbps,
         leftPcm,
         rightPcm,
+        skipFlush: options?.skipFlush,
+        skipFirstFrame: options?.skipFirstFrame,
       };
       worker.postMessage(payload, transfer);
     });
@@ -511,15 +514,116 @@ export async function convertEpubForAppleBooksLocally(
   let transcodedTracks = 0;
 
   const audioCtx = createAudioDecodeContext();
-  const pool = tasks.length > 0 ? new Mp3WorkerPool(Math.min(workerCount, tasks.length)) : null;
+  const pool = tasks.length > 0 ? new Mp3WorkerPool(workerCount) : null;
 
   try {
     if (tasks.length > 0 && pool) {
       let nextIdx = 0;
       let completed = 0;
+      const threadLabel = `${pool.size} ${pool.size === 1 ? 'CPU-tråd' : 'CPU-tråder'}`;
       onProgress?.(
-        `Starter lokal konvertering av ${tasks.length} lydspor med ${pool.size} CPU-tråder...`
+        `Starter lokal konvertering av ${tasks.length} lydspor med ${threadLabel}...`
       );
+
+      const PCM_FRAME_SAMPLES = 1152;
+      const splitAcrossWorkers = tasks.length < pool.size && pool.size > 1;
+
+      const encodeDecodedTrack = async (
+        validDecoded: AudioBuffer,
+        trackNum: number
+      ): Promise<Uint8Array> => {
+        const channels = Math.min(2, validDecoded.numberOfChannels);
+        const leftFull = validDecoded.getChannelData(0);
+        const rightFull = channels === 2 ? validDecoded.getChannelData(1) : undefined;
+        const totalSamples = validDecoded.length;
+        const totalFrames = Math.floor(totalSamples / PCM_FRAME_SAMPLES);
+
+        if (!splitAcrossWorkers || totalFrames < 32) {
+          const leftPcm = new Float32Array(leftFull);
+          const rightPcm = rightFull ? new Float32Array(rightFull) : undefined;
+          return pool.encodePcmToMp3(
+            channels,
+            validDecoded.sampleRate,
+            leftPcm,
+            rightPcm,
+            128
+          );
+        }
+
+        const desiredChunks = Math.max(pool.size, Math.min(pool.size * 3, Math.floor(totalFrames / 8)));
+        const framesPerChunk = Math.max(4, Math.floor(totalFrames / desiredChunks));
+        const chunkRanges: Array<{
+          encStart: number;
+          encEnd: number;
+          skipFlush: boolean;
+          skipFirstFrame: boolean;
+        }> = [];
+
+        let cursorFrame = 0;
+        for (let c = 0; c < desiredChunks; c++) {
+          const isFirst = c === 0;
+          const nextFrame = cursorFrame + framesPerChunk;
+          const isLast = c === desiredChunks - 1 || nextFrame + 4 >= totalFrames;
+
+          const startSample = cursorFrame * PCM_FRAME_SAMPLES;
+          const endSample = isLast ? totalSamples : nextFrame * PCM_FRAME_SAMPLES;
+          const encStart = isFirst ? 0 : startSample - PCM_FRAME_SAMPLES;
+          const encEnd = isLast ? totalSamples : Math.min(totalSamples, endSample + PCM_FRAME_SAMPLES);
+
+          chunkRanges.push({
+            encStart,
+            encEnd,
+            skipFlush: !isLast,
+            skipFirstFrame: !isFirst,
+          });
+
+          if (isLast) break;
+          cursorFrame = nextFrame;
+        }
+
+        let chunksDone = 0;
+        const totalChunks = chunkRanges.length;
+        onProgress?.(
+          `Konverterer lydspor ${trackNum}/${tasks.length} på ${threadLabel} (0%)...`
+        );
+
+        const encodedParts = await Promise.all(
+          chunkRanges.map(async (range) => {
+            const leftSlice = new Float32Array(leftFull.subarray(range.encStart, range.encEnd));
+            const rightSlice = rightFull
+              ? new Float32Array(rightFull.subarray(range.encStart, range.encEnd))
+              : undefined;
+
+            const part = await pool.encodePcmToMp3(
+              channels,
+              validDecoded.sampleRate,
+              leftSlice,
+              rightSlice,
+              128,
+              {
+                skipFlush: range.skipFlush,
+                skipFirstFrame: range.skipFirstFrame,
+              }
+            );
+
+            chunksDone += 1;
+            const pct = Math.round((chunksDone / totalChunks) * 100);
+            onProgress?.(
+              `Konverterer lydspor ${trackNum}/${tasks.length} på ${threadLabel} (${pct}%)...`
+            );
+            return part;
+          })
+        );
+
+        const totalMp3Bytes = encodedParts.reduce((sum, p) => sum + p.length, 0);
+        const merged = new Uint8Array(totalMp3Bytes);
+        let offset = 0;
+        for (const part of encodedParts) {
+          merged.set(part, offset);
+          offset += part.length;
+        }
+        return merged;
+      };
 
       const runWorkerLane = async () => {
         while (true) {
@@ -530,6 +634,12 @@ export async function convertEpubForAppleBooksLocally(
           if (!entry || entry.dir) {
             completed += 1;
             continue;
+          }
+
+          if (splitAcrossWorkers) {
+            onProgress?.(
+              `Dekoder lydspor ${idx + 1}/${tasks.length} før parallell koding (${threadLabel})...`
+            );
           }
 
           const rawAudio = await entry.async('arraybuffer');
@@ -543,18 +653,7 @@ export async function convertEpubForAppleBooksLocally(
           }
 
           const validDecoded = await ensureValidMp3SampleRate(decoded);
-          const channels = Math.min(2, validDecoded.numberOfChannels);
-          const leftPcm = new Float32Array(validDecoded.getChannelData(0));
-          const rightPcm =
-            channels === 2 ? new Float32Array(validDecoded.getChannelData(1)) : undefined;
-
-          const mp3Bytes = await pool.encodePcmToMp3(
-            channels,
-            validDecoded.sampleRate,
-            leftPcm,
-            rightPcm,
-            128
-          );
+          const mp3Bytes = await encodeDecodedTrack(validDecoded, idx + 1);
 
           zip.file(task.targetKey, mp3Bytes);
           if (task.targetKey !== task.entryKey) {
@@ -565,12 +664,13 @@ export async function convertEpubForAppleBooksLocally(
           completed += 1;
           transcodedTracks += 1;
           onProgress?.(
-            `Konverterte ${completed} av ${tasks.length} lydspor lokalt (${pool.size} CPU-tråder)...`
+            `Konverterte ${completed} av ${tasks.length} lydspor lokalt (${threadLabel})...`
           );
         }
       };
 
-      const lanes = Array.from({ length: pool.size }, () => runWorkerLane());
+      const laneCount = splitAcrossWorkers ? tasks.length : Math.min(pool.size, tasks.length);
+      const lanes = Array.from({ length: laneCount }, () => runWorkerLane());
       await Promise.all(lanes);
 
       // Update OPF manifest audio items
@@ -589,7 +689,7 @@ export async function convertEpubForAppleBooksLocally(
 
       if (transcodedTracks > 0) {
         changes.push(
-          `Konverterte ${transcodedTracks} lydspor lokalt til MP3 (${pool.size} CPU-tråder)`
+          `Konverterte ${transcodedTracks} lydspor lokalt til MP3 (${threadLabel})`
         );
       }
     }
