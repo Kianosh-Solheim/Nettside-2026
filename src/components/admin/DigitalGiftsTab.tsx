@@ -46,7 +46,6 @@ import {
   Sparkles,
   AlertTriangle,
   CheckCircle2,
-  Wand2,
   Cpu,
   Cloud,
   Zap,
@@ -60,7 +59,9 @@ import {
 import {
   convertEpubForAppleBooksLocally,
   detectClientProcessingCapabilities,
+  WorkerPerformanceSnapshot,
 } from '../../utils/epubLocalAppleConverter';
+import { ConversionPerformanceMonitor } from './ConversionPerformanceMonitor';
 
 const BookCoverThumb: React.FC<{
   coverUrl?: string;
@@ -193,6 +194,7 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
     }
   });
   const [runtimeFallbackNotice, setRuntimeFallbackNotice] = useState<string | null>(null);
+  const [workerPerfSnapshot, setWorkerPerfSnapshot] = useState<WorkerPerformanceSnapshot | null>(null);
 
   useEffect(() => {
     try {
@@ -1098,6 +1100,22 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
 
     setConvertingPendingApple(true);
     setRuntimeFallbackNotice(null);
+    if (effectiveMode === 'local') {
+      setWorkerPerfSnapshot({
+        isRunning: true,
+        phase: 'unpacking',
+        totalThreads: Math.max(1, Math.min(clientCaps.hardwareThreads, 8)),
+        activeThreads: 0,
+        cpuUsagePercent: 0,
+        perThreadLoad: Array(Math.max(1, Math.min(clientCaps.hardwareThreads, 8))).fill(0),
+        completedJobs: 0,
+        totalJobs: 0,
+        elapsedMs: 0,
+        lastMeasureMs: 0,
+      });
+    } else {
+      setWorkerPerfSnapshot(null);
+    }
     setAppleConversionProgress(
       effectiveMode === 'local'
         ? 'Starter lokal flerkjerne-konvertering (Web Workers)...'
@@ -1113,7 +1131,8 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
         try {
           const res = await convertEpubForAppleBooksLocally(
             pendingEpubFile,
-            setAppleConversionProgress
+            setAppleConversionProgress,
+            setWorkerPerfSnapshot
           );
           convertedFile = res.convertedFile;
           changes = res.changes;
@@ -1178,6 +1197,22 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
 
     setConvertingAppleBookId(book.id);
     setRuntimeFallbackNotice(null);
+    if (effectiveMode === 'local') {
+      setWorkerPerfSnapshot({
+        isRunning: true,
+        phase: 'unpacking',
+        totalThreads: Math.max(1, Math.min(clientCaps.hardwareThreads, 8)),
+        activeThreads: 0,
+        cpuUsagePercent: 0,
+        perThreadLoad: Array(Math.max(1, Math.min(clientCaps.hardwareThreads, 8))).fill(0),
+        completedJobs: 0,
+        totalJobs: 0,
+        elapsedMs: 0,
+        lastMeasureMs: 0,
+      });
+    } else {
+      setWorkerPerfSnapshot(null);
+    }
     setAppleConversionProgress('Laster ned EPUB fra biblioteket...');
     setStatusMessage(null);
     try {
@@ -1198,7 +1233,8 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
         try {
           const res = await convertEpubForAppleBooksLocally(
             sourceFile,
-            setAppleConversionProgress
+            setAppleConversionProgress,
+            setWorkerPerfSnapshot
           );
           convertedFile = res.convertedFile;
           changes = res.changes;
@@ -1524,6 +1560,13 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
               </>
             )}
           </div>
+        )}
+
+        {workerPerfSnapshot && (
+          <ConversionPerformanceMonitor
+            snapshot={workerPerfSnapshot}
+            onDismiss={() => setWorkerPerfSnapshot(null)}
+          />
         )}
       </div>
     );

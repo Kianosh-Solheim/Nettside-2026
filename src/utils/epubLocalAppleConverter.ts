@@ -9,6 +9,19 @@ export interface LocalAppleConversionResult {
   durationMs: number;
 }
 
+export interface WorkerPerformanceSnapshot {
+  isRunning: boolean;
+  phase: 'unpacking' | 'decoding' | 'encoding' | 'packaging' | 'done';
+  totalThreads: number;
+  activeThreads: number;
+  cpuUsagePercent: number;
+  perThreadLoad: number[];
+  completedJobs: number;
+  totalJobs: number;
+  elapsedMs: number;
+  lastMeasureMs: number;
+}
+
 export interface ClientProcessingCapabilities {
   hasWebWorkers: boolean;
   hasWebAudio: boolean;
@@ -272,13 +285,24 @@ class Mp3WorkerPool {
   private workers: Worker[] = [];
   private idle: Worker[] = [];
   private waiters: Array<(w: Worker) => void> = [];
+  private workerIndexMap = new WeakMap<Worker, number>();
+  private activeStarts: Array<number | null> = [];
+  private completedIntervals: Array<Array<{ start: number; end: number }>> = [];
   private nextJobId = 1;
+  public completedJobs = 0;
+  public totalJobs = 0;
+  public lastMeasureMs = 0;
+  private onStateChange?: () => void;
 
-  constructor(public readonly size: number) {
+  constructor(public readonly size: number, onStateChange?: () => void) {
+    this.onStateChange = onStateChange;
+    this.activeStarts = Array(size).fill(null);
+    this.completedIntervals = Array.from({ length: size }, () => []);
     for (let i = 0; i < size; i++) {
       const worker = new Worker(new URL('../workers/mp3EncodeWorker.ts', import.meta.url), {
         type: 'module',
       });
+      this.workerIndexMap.set(worker, i);
       this.workers.push(worker);
       this.idle.push(worker);
     }
@@ -301,6 +325,59 @@ class Mp3WorkerPool {
     }
   }
 
+  getMetrics(now = performance.now()): {
+    activeThreads: number;
+    cpuUsagePercent: number;
+    perThreadLoad: number[];
+    completedJobs: number;
+    totalJobs: number;
+    lastMeasureMs: number;
+  } {
+    const windowMs = 1000;
+    const windowStart = now - windowMs;
+    let activeThreads = 0;
+    const perThreadLoad: number[] = [];
+
+    for (let i = 0; i < this.size; i++) {
+      const activeStart = this.activeStarts[i];
+      if (activeStart !== null) activeThreads += 1;
+
+      const intervals = this.completedIntervals[i];
+      // Prune intervals older than windowStart
+      while (intervals.length > 0 && intervals[0].end < windowStart) {
+        intervals.shift();
+      }
+
+      let busyMs = 0;
+      for (const iv of intervals) {
+        const s = Math.max(windowStart, iv.start);
+        const e = Math.min(now, iv.end);
+        if (e > s) busyMs += e - s;
+      }
+      if (activeStart !== null) {
+        const s = Math.max(windowStart, activeStart);
+        if (now > s) busyMs += now - s;
+      }
+
+      const pct = Math.min(100, Math.round((busyMs / windowMs) * 100));
+      perThreadLoad.push(pct);
+    }
+
+    const avgLoad =
+      perThreadLoad.length > 0
+        ? Math.round(perThreadLoad.reduce((a, b) => a + b, 0) / perThreadLoad.length)
+        : 0;
+
+    return {
+      activeThreads,
+      cpuUsagePercent: avgLoad,
+      perThreadLoad,
+      completedJobs: this.completedJobs,
+      totalJobs: this.totalJobs,
+      lastMeasureMs: this.lastMeasureMs,
+    };
+  }
+
   async encodePcmToMp3(
     channels: number,
     sampleRate: number,
@@ -310,17 +387,52 @@ class Mp3WorkerPool {
     options?: { skipFlush?: boolean; skipFirstFrame?: boolean }
   ): Promise<Uint8Array> {
     const worker = await this.acquire();
+    const workerIdx = this.workerIndexMap.get(worker) ?? 0;
     const jobId = this.nextJobId++;
+    const jobStart = performance.now();
+    const startMark = `epub-worker-${workerIdx}-start-${jobId}`;
+    const endMark = `epub-worker-${workerIdx}-end-${jobId}`;
+
+    this.activeStarts[workerIdx] = jobStart;
+    try {
+      performance.mark(startMark);
+    } catch {
+      // Ignore if mark fails
+    }
+    this.onStateChange?.();
 
     return new Promise<Uint8Array>((resolve, reject) => {
       const cleanup = () => {
+        const jobEnd = performance.now();
+        this.activeStarts[workerIdx] = null;
+        this.completedIntervals[workerIdx].push({ start: jobStart, end: jobEnd });
+        try {
+          performance.mark(endMark);
+          const measure = performance.measure(
+            `epub-worker-encode-t${workerIdx}`,
+            startMark,
+            endMark
+          );
+          if (measure && this.lastMeasureMs === 0) {
+            this.lastMeasureMs = Math.round(measure.duration * 100) / 100;
+          }
+          performance.clearMarks(startMark);
+          performance.clearMarks(endMark);
+        } catch {
+          // Ignore performance measure errors
+        }
         worker.onmessage = null;
         worker.onerror = null;
         this.release(worker);
+        this.onStateChange?.();
       };
 
       worker.onmessage = (e: MessageEvent<Mp3WorkerResponse>) => {
         if (e.data.jobId !== jobId) return;
+        if (typeof e.data.encodeDurationMs === 'number') {
+          this.lastMeasureMs = e.data.encodeDurationMs;
+        }
+        this.completedJobs += 1;
         cleanup();
         if (e.data.error || !e.data.mp3Buffer) {
           reject(new Error(e.data.error || 'Lokal MP3-koding feilet.'));
@@ -358,15 +470,23 @@ class Mp3WorkerPool {
     this.workers = [];
     this.idle = [];
     this.waiters = [];
+    this.activeStarts.fill(null);
   }
 }
 
 export async function convertEpubForAppleBooksLocally(
   file: File,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  onPerformanceUpdate?: (snapshot: WorkerPerformanceSnapshot) => void
 ): Promise<LocalAppleConversionResult> {
   const startedAt = performance.now();
   const changes: string[] = [];
+
+  try {
+    performance.mark('epub-conversion-start');
+  } catch {
+    // Ignore
+  }
 
   const hardwareThreads =
     typeof navigator !== 'undefined' && navigator.hardwareConcurrency
@@ -514,10 +634,50 @@ export async function convertEpubForAppleBooksLocally(
   let transcodedTracks = 0;
 
   const audioCtx = createAudioDecodeContext();
-  const pool = tasks.length > 0 ? new Mp3WorkerPool(workerCount) : null;
+  let currentPhase: WorkerPerformanceSnapshot['phase'] = 'unpacking';
+  let pool: Mp3WorkerPool | null = null;
+
+  const emitSnapshot = (isRunning = true) => {
+    if (!onPerformanceUpdate) return;
+    const now = performance.now();
+    const metrics = pool
+      ? pool.getMetrics(now)
+      : {
+          activeThreads: 0,
+          cpuUsagePercent: 0,
+          perThreadLoad: Array(workerCount).fill(0),
+          completedJobs: 0,
+          totalJobs: 0,
+          lastMeasureMs: 0,
+        };
+    onPerformanceUpdate({
+      isRunning,
+      phase: currentPhase,
+      totalThreads: workerCount,
+      activeThreads: metrics.activeThreads,
+      cpuUsagePercent: metrics.cpuUsagePercent,
+      perThreadLoad: metrics.perThreadLoad,
+      completedJobs: metrics.completedJobs,
+      totalJobs: metrics.totalJobs,
+      elapsedMs: Math.round(now - startedAt),
+      lastMeasureMs: metrics.lastMeasureMs,
+    });
+  };
+
+  pool = tasks.length > 0 ? new Mp3WorkerPool(workerCount, () => emitSnapshot(true)) : null;
+  if (pool) {
+    pool.totalJobs = tasks.length;
+  }
+  emitSnapshot(true);
+  const perfInterval =
+    typeof window !== 'undefined' && onPerformanceUpdate
+      ? window.setInterval(() => emitSnapshot(true), 200)
+      : null;
 
   try {
     if (tasks.length > 0 && pool) {
+      currentPhase = 'decoding';
+      emitSnapshot(true);
       let nextIdx = 0;
       let completed = 0;
       const threadLabel = `${pool.size} ${pool.size === 1 ? 'CPU-tråd' : 'CPU-tråder'}`;
@@ -532,6 +692,7 @@ export async function convertEpubForAppleBooksLocally(
         validDecoded: AudioBuffer,
         trackNum: number
       ): Promise<Uint8Array> => {
+        currentPhase = 'encoding';
         const channels = Math.min(2, validDecoded.numberOfChannels);
         const leftFull = validDecoded.getChannelData(0);
         const rightFull = channels === 2 ? validDecoded.getChannelData(1) : undefined;
@@ -541,7 +702,7 @@ export async function convertEpubForAppleBooksLocally(
         if (!splitAcrossWorkers || totalFrames < 32) {
           const leftPcm = new Float32Array(leftFull);
           const rightPcm = rightFull ? new Float32Array(rightFull) : undefined;
-          return pool.encodePcmToMp3(
+          return pool!.encodePcmToMp3(
             channels,
             validDecoded.sampleRate,
             leftPcm,
@@ -550,7 +711,7 @@ export async function convertEpubForAppleBooksLocally(
           );
         }
 
-        const desiredChunks = Math.max(pool.size, Math.min(pool.size * 3, Math.floor(totalFrames / 8)));
+        const desiredChunks = Math.max(pool!.size, Math.min(pool!.size * 3, Math.floor(totalFrames / 8)));
         const framesPerChunk = Math.max(4, Math.floor(totalFrames / desiredChunks));
         const chunkRanges: Array<{
           encStart: number;
@@ -581,6 +742,11 @@ export async function convertEpubForAppleBooksLocally(
           cursorFrame = nextFrame;
         }
 
+        if (pool) {
+          pool.totalJobs = Math.max(pool.totalJobs, chunkRanges.length);
+          emitSnapshot(true);
+        }
+
         let chunksDone = 0;
         const totalChunks = chunkRanges.length;
         onProgress?.(
@@ -594,7 +760,7 @@ export async function convertEpubForAppleBooksLocally(
               ? new Float32Array(rightFull.subarray(range.encStart, range.encEnd))
               : undefined;
 
-            const part = await pool.encodePcmToMp3(
+            const part = await pool!.encodePcmToMp3(
               channels,
               validDecoded.sampleRate,
               leftSlice,
@@ -865,6 +1031,8 @@ export async function convertEpubForAppleBooksLocally(
     zip.file(opfKey, serializer.serializeToString(opfDoc));
 
     // 6. Rebuild fresh ZIP with uncompressed mimetype first
+    currentPhase = 'packaging';
+    emitSnapshot(true);
     onProgress?.('Pakker ny Apple Books-kompatibel EPUB3-fil...');
     const outZip = new JSZip();
     outZip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
@@ -886,6 +1054,18 @@ export async function convertEpubForAppleBooksLocally(
       type: 'application/epub+zip',
     });
 
+    try {
+      performance.mark('epub-conversion-end');
+      performance.measure('epub-conversion-total', 'epub-conversion-start', 'epub-conversion-end');
+      performance.clearMarks('epub-conversion-start');
+      performance.clearMarks('epub-conversion-end');
+    } catch {
+      // Ignore
+    }
+
+    currentPhase = 'done';
+    emitSnapshot(false);
+
     return {
       convertedFile,
       changes,
@@ -894,6 +1074,9 @@ export async function convertEpubForAppleBooksLocally(
       durationMs: Math.round(performance.now() - startedAt),
     };
   } finally {
+    if (perfInterval !== null) {
+      window.clearInterval(perfInterval);
+    }
     pool?.terminate();
     await audioCtx.close().catch(() => {});
   }

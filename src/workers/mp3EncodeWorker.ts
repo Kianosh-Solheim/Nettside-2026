@@ -14,6 +14,7 @@ export interface Mp3WorkerRequest {
 export interface Mp3WorkerResponse {
   jobId: number;
   mp3Buffer?: ArrayBuffer;
+  encodeDurationMs?: number;
   error?: string;
 }
 
@@ -43,6 +44,7 @@ function floatToInt16(src: Float32Array, start: number, count: number, dst: Int1
 }
 
 self.onmessage = (event: MessageEvent<Mp3WorkerRequest>) => {
+  const jobStartedAt = self.performance.now();
   const {
     jobId,
     channels,
@@ -109,9 +111,11 @@ self.onmessage = (event: MessageEvent<Mp3WorkerRequest>) => {
       }
     }
 
+    const encodeDurationMs = Math.round((self.performance.now() - jobStartedAt) * 100) / 100;
     const msg: Mp3WorkerResponse = {
       jobId,
       mp3Buffer: output.buffer,
+      encodeDurationMs,
     };
     self.postMessage(msg, { transfer: [output.buffer] });
   } catch (err: any) {
