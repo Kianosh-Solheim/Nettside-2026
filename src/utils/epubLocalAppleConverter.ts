@@ -9,6 +9,112 @@ export interface LocalAppleConversionResult {
   durationMs: number;
 }
 
+export interface ClientProcessingCapabilities {
+  hasWebWorkers: boolean;
+  hasWebAudio: boolean;
+  webglAvailable: boolean;
+  isSoftwareRenderer: boolean;
+  hardwareAccelerated: boolean;
+  canRunClientSide: boolean;
+  hardwareThreads: number;
+  gpuRenderer: string | null;
+  unsupportedReason: string | null;
+  remediationSteps: string[];
+}
+
+export function detectClientProcessingCapabilities(): ClientProcessingCapabilities {
+  const hasWebWorkers = typeof Worker !== 'undefined';
+  const hasWebAudio =
+    typeof window !== 'undefined' &&
+    (typeof window.AudioContext !== 'undefined' ||
+      typeof (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext !== 'undefined');
+  const hardwareThreads =
+    typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+      ? Math.max(1, navigator.hardwareConcurrency)
+      : 1;
+
+  let webglAvailable = false;
+  let gpuRenderer: string | null = null;
+  let isSoftwareRenderer = false;
+
+  if (typeof document !== 'undefined') {
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = (canvas.getContext('webgl2') ||
+        canvas.getContext('webgl') ||
+        canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null;
+      if (gl) {
+        webglAvailable = true;
+        const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+        const rawRenderer = debugInfo
+          ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)
+          : gl.getParameter(gl.RENDERER);
+        if (typeof rawRenderer === 'string' && rawRenderer.trim()) {
+          gpuRenderer = rawRenderer.trim();
+          isSoftwareRenderer =
+            /swiftshader|llvmpipe|softpipe|software|microsoft basic render|mesa offscreen/i.test(
+              gpuRenderer
+            );
+        }
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    } catch {
+      webglAvailable = false;
+    }
+  }
+
+  const canRunClientSide = hasWebWorkers && hasWebAudio;
+  const hardwareAccelerated = canRunClientSide && webglAvailable && !isSoftwareRenderer;
+
+  let unsupportedReason: string | null = null;
+  let remediationSteps: string[] = [];
+
+  if (!hasWebWorkers && !hasWebAudio) {
+    unsupportedReason =
+      'Nettleseren støtter ikke Web Workers eller Web Audio API for lokal lydkonvertering.';
+    remediationSteps = [
+      'Bruk en oppdatert versjon av Chrome, Edge, Safari eller Firefox.',
+      'Kontroller at personvernutvidelser eller nettleserinnstillinger ikke blokkerer Web Workers eller lydbehandling.',
+    ];
+  } else if (!hasWebWorkers) {
+    unsupportedReason = 'Web Workers er deaktivert eller ikke støttet i denne nettleseren.';
+    remediationSteps = [
+      'Slå av utvidelser som blokkerer bakgrunnstråder (Web Workers), og last inn siden på nytt.',
+      'Bruk en moderne nettleser (Chrome, Edge, Safari eller Firefox).',
+    ];
+  } else if (!hasWebAudio) {
+    unsupportedReason = 'Web Audio API er ikke tilgjengelig for lokal lyddekoding.';
+    remediationSteps = [
+      'Aktiver lyd og Web Audio i nettleserens nettstedstillatelser.',
+      'Oppdater nettleseren eller prøv en annen nettleser på PC/Mac.',
+    ];
+  } else if (!webglAvailable || isSoftwareRenderer) {
+    unsupportedReason = !webglAvailable
+      ? 'WebGL-maskinvareakselerasjon er deaktivert eller utilgjengelig i nettleseren.'
+      : `Nettleseren bruker programvaregjengivelse (${gpuRenderer || 'Software WebGL'}) uten GPU-maskinvareakselerasjon.`;
+    remediationSteps = [
+      'Åpne nettleserinnstillingene og aktiver «Bruk maskinvareakselerasjon når tilgjengelig» (Hardware Acceleration).',
+      'Oppdater skjermkortdriverne (GPU) og start nettleseren på nytt.',
+      'Lokal CPU-prosessering via Web Workers brukes fortsatt, eller du kan slå av «Client-Side Processing» for skybasert prosessering.',
+    ];
+  }
+
+  return {
+    hasWebWorkers,
+    hasWebAudio,
+    webglAvailable,
+    isSoftwareRenderer,
+    hardwareAccelerated,
+    canRunClientSide,
+    hardwareThreads,
+    gpuRenderer,
+    unsupportedReason,
+    remediationSteps,
+  };
+}
+
+
 function findElementsByLocalName(root: Document | Element, localName: string): Element[] {
   const all = root.getElementsByTagName('*');
   const out: Element[] = [];

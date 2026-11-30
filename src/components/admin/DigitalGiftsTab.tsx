@@ -48,6 +48,8 @@ import {
   CheckCircle2,
   Wand2,
   Cpu,
+  Cloud,
+  Zap,
 } from 'lucide-react';
 import { DigitalGift, EpubSourceType, GiftBook, GiftOccasion } from '../../types/gifts';
 import { formatGiftFileSize, generateSalt, hashGiftPassword } from '../../utils/giftCrypto';
@@ -55,7 +57,10 @@ import {
   AppleCompatibilityReport,
   extractEpubMetadataAndCover,
 } from '../../utils/epubCoverExtractor';
-import { convertEpubForAppleBooksLocally } from '../../utils/epubLocalAppleConverter';
+import {
+  convertEpubForAppleBooksLocally,
+  detectClientProcessingCapabilities,
+} from '../../utils/epubLocalAppleConverter';
 
 const BookCoverThumb: React.FC<{
   coverUrl?: string;
@@ -177,6 +182,27 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
   const [convertingAppleBookId, setConvertingAppleBookId] = useState<string | null>(null);
   const [appleConversionProgress, setAppleConversionProgress] = useState<string>('');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
+  const clientCaps = useMemo(() => detectClientProcessingCapabilities(), []);
+  const [clientSideProcessing, setClientSideProcessing] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gift_epub_client_processing');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [runtimeFallbackNotice, setRuntimeFallbackNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gift_epub_client_processing', String(clientSideProcessing));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [clientSideProcessing]);
+
+  const usingClientEngine = clientSideProcessing && clientCaps.canRunClientSide;
 
   // Password state
   const [passwordInput, setPasswordInput] = useState('');
@@ -1063,26 +1089,56 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
     }
   };
 
-  const handleConvertPendingEpubForApple = async (mode: 'local' | 'server' = 'local') => {
+  const handleConvertPendingEpubForApple = async (
+    requestedMode: 'local' | 'server' = usingClientEngine ? 'local' : 'server'
+  ) => {
     if (!pendingEpubFile) return;
+    const effectiveMode: 'local' | 'server' =
+      requestedMode === 'local' && clientCaps.canRunClientSide ? 'local' : 'server';
+
     setConvertingPendingApple(true);
+    setRuntimeFallbackNotice(null);
     setAppleConversionProgress(
-      mode === 'local' ? 'Starter lokal flerkjerne-konvertering...' : 'Forbereder server-konvertering...'
+      effectiveMode === 'local'
+        ? 'Starter lokal flerkjerne-konvertering (Web Workers)...'
+        : 'Forbereder skybasert konvertering...'
     );
     setStatusMessage(null);
     try {
       let convertedFile: File;
       let changes: string[];
-      let localTimingText = '';
+      let modeTimingText = '';
 
-      if (mode === 'local') {
-        const res = await convertEpubForAppleBooksLocally(
-          pendingEpubFile,
-          setAppleConversionProgress
-        );
-        convertedFile = res.convertedFile;
-        changes = res.changes;
-        localTimingText = ` på ${(res.durationMs / 1000).toFixed(1)} sek (${res.workerCount} CPU-tråder)`;
+      if (effectiveMode === 'local') {
+        try {
+          const res = await convertEpubForAppleBooksLocally(
+            pendingEpubFile,
+            setAppleConversionProgress
+          );
+          convertedFile = res.convertedFile;
+          changes = res.changes;
+          modeTimingText = ` på ${(res.durationMs / 1000).toFixed(1)} sek (${res.workerCount} CPU-tråder)`;
+        } catch (localErr: any) {
+          const msg = localErr?.message || '';
+          const canFallbackToCloud =
+            /dekode|Web Audio|Web Worker|Nettleseren/i.test(msg);
+          if (!canFallbackToCloud) {
+            throw localErr;
+          }
+          setRuntimeFallbackNotice(
+            `${msg} Systemet byttet automatisk til skybasert prosessering. Bruk oppdatert Chrome, Edge eller Firefox med maskinvareakselerasjon på for lokal konvertering av dette lydformatet.`
+          );
+          setAppleConversionProgress(
+            'Lokal dekoding ikke støttet for dette formatet — bytter til skybasert prosessering...'
+          );
+          const res = await convertEpubFileForApple(
+            pendingEpubFile,
+            setAppleConversionProgress
+          );
+          convertedFile = res.convertedFile;
+          changes = res.changes;
+          modeTimingText = ' (skybasert fallback)';
+        }
       } else {
         const res = await convertEpubFileForApple(
           pendingEpubFile,
@@ -1097,8 +1153,8 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
         type: 'success',
         text:
           changes.length > 0
-            ? `Konvertert for Apple Books${localTimingText} (${changes.join(', ')}). Filen er nå klar til lagring.`
-            : `EPUB-filen er konvertert${localTimingText} og pakket om for Apple Books.`,
+            ? `Konvertert for Apple Books${modeTimingText} (${changes.join(', ')}). Filen er nå klar til lagring.`
+            : `EPUB-filen er konvertert${modeTimingText} og pakket om for Apple Books.`,
       });
     } catch (err: any) {
       console.warn('Apple Books conversion failed for pending EPUB:', err);
@@ -1114,10 +1170,14 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
 
   const handleConvertLibraryBookForApple = async (
     book: GiftBook,
-    mode: 'local' | 'server' = 'local'
+    requestedMode: 'local' | 'server' = usingClientEngine ? 'local' : 'server'
   ) => {
     if (!book.epubUrl) return;
+    const effectiveMode: 'local' | 'server' =
+      requestedMode === 'local' && clientCaps.canRunClientSide ? 'local' : 'server';
+
     setConvertingAppleBookId(book.id);
+    setRuntimeFallbackNotice(null);
     setAppleConversionProgress('Laster ned EPUB fra biblioteket...');
     setStatusMessage(null);
     try {
@@ -1132,16 +1192,38 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
 
       let convertedFile: File;
       let changes: string[];
-      let localTimingText = '';
+      let modeTimingText = '';
 
-      if (mode === 'local') {
-        const res = await convertEpubForAppleBooksLocally(
-          sourceFile,
-          setAppleConversionProgress
-        );
-        convertedFile = res.convertedFile;
-        changes = res.changes;
-        localTimingText = ` lokalt på ${(res.durationMs / 1000).toFixed(1)} sek (${res.workerCount} CPU-tråder)`;
+      if (effectiveMode === 'local') {
+        try {
+          const res = await convertEpubForAppleBooksLocally(
+            sourceFile,
+            setAppleConversionProgress
+          );
+          convertedFile = res.convertedFile;
+          changes = res.changes;
+          modeTimingText = ` lokalt på ${(res.durationMs / 1000).toFixed(1)} sek (${res.workerCount} CPU-tråder)`;
+        } catch (localErr: any) {
+          const msg = localErr?.message || '';
+          const canFallbackToCloud =
+            /dekode|Web Audio|Web Worker|Nettleseren/i.test(msg);
+          if (!canFallbackToCloud) {
+            throw localErr;
+          }
+          setRuntimeFallbackNotice(
+            `${msg} Systemet byttet automatisk til skybasert prosessering. Bruk oppdatert Chrome, Edge eller Firefox med maskinvareakselerasjon på for lokal konvertering av dette lydformatet.`
+          );
+          setAppleConversionProgress(
+            'Lokal dekoding ikke støttet for dette formatet — bytter til skybasert prosessering...'
+          );
+          const res = await convertEpubFileForApple(
+            sourceFile,
+            setAppleConversionProgress
+          );
+          convertedFile = res.convertedFile;
+          changes = res.changes;
+          modeTimingText = ' i skyen (automatisk fallback)';
+        }
       } else {
         const res = await convertEpubFileForApple(
           sourceFile,
@@ -1149,6 +1231,7 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
         );
         convertedFile = res.convertedFile;
         changes = res.changes;
+        modeTimingText = ' i skyen';
       }
 
       setAppleConversionProgress('Verifiserer og laster opp konvertert EPUB...');
@@ -1218,7 +1301,7 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
       setStatusMessage({
         type: report.compatible ? 'success' : 'error',
         text: report.compatible
-          ? `«${book.title}» ble konvertert${localTimingText} for Apple Books (${changes.length > 0 ? changes.join(', ') : 'oppdatert EPUB3-pakke'}) og er klar for både iPhone/Mac og Android.`
+          ? `«${book.title}» ble konvertert${modeTimingText} for Apple Books (${changes.length > 0 ? changes.join(', ') : 'oppdatert EPUB3-pakke'}) og er klar for både iPhone/Mac og Android.`
           : `«${book.title}» ble oppdatert, men har fortsatt varsler: ${report.issues[0] || 'Ukjent feil.'}`,
       });
     } catch (err: any) {
@@ -1318,6 +1401,133 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
       ).length,
     [giftBooks]
   );
+
+  const renderProcessingIndicatorIcon = (size = 13) => {
+    if (usingClientEngine && clientCaps.hardwareAccelerated) {
+      return (
+        <span
+          title={`Maskinvareakselerasjon aktiv (${clientCaps.gpuRenderer || 'WebGL GPU'}, ${clientCaps.hardwareThreads} tråder)`}
+          className="inline-flex items-center text-emerald-600 dark:text-emerald-400 shrink-0"
+        >
+          <Zap size={size} />
+        </span>
+      );
+    }
+    if (usingClientEngine && !clientCaps.hardwareAccelerated) {
+      return (
+        <span
+          title={`Lokal CPU-prosessering (${clientCaps.hardwareThreads} Web Worker-tråder) — GPU/WebGL-akselerasjon ikke aktiv`}
+          className="inline-flex items-center text-amber-600 dark:text-amber-400 shrink-0"
+        >
+          <Cpu size={size} />
+        </span>
+      );
+    }
+    return (
+      <span
+        title="Standard: Skybasert prosessering"
+        className="inline-flex items-center text-sky-600 dark:text-sky-400 shrink-0"
+      >
+        <Cloud size={size} />
+      </span>
+    );
+  };
+
+  const renderProcessingModeBar = (compact = false) => {
+    const showGuidance =
+      (clientSideProcessing && Boolean(clientCaps.unsupportedReason)) || Boolean(runtimeFallbackNotice);
+
+    return (
+      <div
+        className={`rounded-2xl border border-ink/10 bg-surface/80 ${
+          compact ? 'p-3 space-y-2' : 'p-3.5 sm:p-4 space-y-2.5'
+        } text-xs`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={clientSideProcessing}
+              aria-label="Client-Side Processing"
+              onClick={() => {
+                setClientSideProcessing((prev) => !prev);
+                setRuntimeFallbackNotice(null);
+              }}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                clientSideProcessing
+                  ? 'bg-accent border-accent'
+                  : 'bg-ink/15 border-ink/20'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                  clientSideProcessing ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+            <div className="min-w-0">
+              <div className="font-semibold text-ink">Client-Side Processing</div>
+              <div className="text-[11px] text-ink/55">
+                {clientSideProcessing
+                  ? 'Offload lydkonvertering til nettleseren (Web Workers / WebGL)'
+                  : 'Deaktivert — lydkonvertering kjøres på skyserver'}
+              </div>
+            </div>
+          </div>
+
+          <div
+            title={
+              clientCaps.gpuRenderer
+                ? `GPU: ${clientCaps.gpuRenderer} · ${clientCaps.hardwareThreads} CPU-tråder`
+                : `${clientCaps.hardwareThreads} CPU-tråder tilgjengelig`
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+              usingClientEngine && clientCaps.hardwareAccelerated
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : usingClientEngine
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                : 'border-sky-500/30 bg-sky-500/10 text-sky-800 dark:text-sky-300'
+            }`}
+          >
+            {renderProcessingIndicatorIcon(13)}
+            <span>
+              {usingClientEngine && clientCaps.hardwareAccelerated
+                ? `Maskinvareakselerasjon aktiv · ${clientCaps.hardwareThreads} tråder`
+                : usingClientEngine
+                ? `CPU Web Workers (${clientCaps.hardwareThreads} tråder) · GPU av`
+                : clientSideProcessing && !clientCaps.canRunClientSide
+                ? 'Standard: Skybasert prosessering'
+                : 'Skybasert prosessering'}
+            </span>
+          </div>
+        </div>
+
+        {showGuidance && (
+          <div className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-[11px] space-y-1">
+            {runtimeFallbackNotice && (
+              <div className="font-medium">{runtimeFallbackNotice}</div>
+            )}
+            {clientSideProcessing && clientCaps.unsupportedReason && (
+              <>
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle size={12} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>{clientCaps.unsupportedReason}</span>
+                </div>
+                {clientCaps.remediationSteps.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 opacity-90">
+                    {clientCaps.remediationSteps.map((step, i) => (
+                      <li key={i}>{step}</li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-8 max-w-5xl mx-auto">
@@ -1495,59 +1705,70 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
                   </div>
 
                   {selectedLibraryBookId && bookById[selectedLibraryBookId]?.appleCompatible === false && (
-                    <div className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
-                      <div className="font-semibold flex items-center justify-between gap-2 flex-wrap">
-                        <span className="inline-flex items-center gap-1.5">
-                          <AlertTriangle size={14} className="shrink-0" />
-                          <span>Varsel: Denne EPUB-filen fungerer trolig ikke i Apple Books</span>
-                        </span>
-                        {bookById[selectedLibraryBookId].epubSourceType === 'storage' && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={
-                                convertingAppleBookId === selectedLibraryBookId ||
-                                checkingAppleBookId === selectedLibraryBookId
-                              }
-                              onClick={() => handleConvertLibraryBookForApple(bookById[selectedLibraryBookId], 'local')}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                            >
-                              {convertingAppleBookId === selectedLibraryBookId ? (
-                                <Loader2 size={12} className="animate-spin" />
-                              ) : (
-                                <Cpu size={12} />
+                    <div className="space-y-2.5">
+                      {renderProcessingModeBar(true)}
+                      <div className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+                        <div className="font-semibold flex items-center justify-between gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5">
+                            <AlertTriangle size={14} className="shrink-0" />
+                            <span>Varsel: Denne EPUB-filen fungerer trolig ikke i Apple Books</span>
+                          </span>
+                          {bookById[selectedLibraryBookId].epubSourceType === 'storage' && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={
+                                  convertingAppleBookId === selectedLibraryBookId ||
+                                  checkingAppleBookId === selectedLibraryBookId
+                                }
+                                onClick={() => handleConvertLibraryBookForApple(bookById[selectedLibraryBookId])}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                              >
+                                {convertingAppleBookId === selectedLibraryBookId ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : usingClientEngine && clientCaps.hardwareAccelerated ? (
+                                  <Zap size={12} />
+                                ) : usingClientEngine ? (
+                                  <Cpu size={12} />
+                                ) : (
+                                  <Cloud size={12} />
+                                )}
+                                <span>
+                                  {convertingAppleBookId === selectedLibraryBookId
+                                    ? 'Konverterer...'
+                                    : usingClientEngine
+                                    ? 'Konverter lokalt for Apple Books'
+                                    : 'Konverter i skyen for Apple Books'}
+                                </span>
+                              </button>
+                              {usingClientEngine && (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    convertingAppleBookId === selectedLibraryBookId ||
+                                    checkingAppleBookId === selectedLibraryBookId
+                                  }
+                                  onClick={() => handleConvertLibraryBookForApple(bookById[selectedLibraryBookId], 'server')}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Cloud size={12} />
+                                  <span>På server</span>
+                                </button>
                               )}
-                              <span>
-                                {convertingAppleBookId === selectedLibraryBookId
-                                  ? 'Konverterer...'
-                                  : 'Konverter på din PC/Mac (rask)'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={
-                                convertingAppleBookId === selectedLibraryBookId ||
-                                checkingAppleBookId === selectedLibraryBookId
-                              }
-                              onClick={() => handleConvertLibraryBookForApple(bookById[selectedLibraryBookId], 'server')}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                            >
-                              <Wand2 size={12} />
-                              <span>På server</span>
-                            </button>
+                            </div>
+                          )}
+                        </div>
+                        {convertingAppleBookId === selectedLibraryBookId && appleConversionProgress && (
+                          <div className="text-[11px] font-medium opacity-90">
+                            {appleConversionProgress}
                           </div>
                         )}
+                        <ul className="list-disc pl-5 space-y-0.5 text-[11px] opacity-90">
+                          {(bookById[selectedLibraryBookId].appleIssues || []).map((issue, idx) => (
+                            <li key={idx}>{issue}</li>
+                          ))}
+                        </ul>
                       </div>
-                      {convertingAppleBookId === selectedLibraryBookId && appleConversionProgress && (
-                        <div className="text-[11px] font-medium opacity-90">
-                          {appleConversionProgress}
-                        </div>
-                      )}
-                      <ul className="list-disc pl-5 space-y-0.5 text-[11px] opacity-90">
-                        {(bookById[selectedLibraryBookId].appleIssues || []).map((issue, idx) => (
-                          <li key={idx}>{issue}</li>
-                        ))}
-                      </ul>
                     </div>
                   )}
                 </div>
@@ -1577,53 +1798,66 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
                 </label>
 
                 {pendingAppleReport && !pendingAppleReport.compatible && (
-                  <div className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
-                    <div className="font-semibold flex items-center justify-between gap-2 flex-wrap">
-                      <span className="inline-flex items-center gap-1.5">
-                        <AlertTriangle size={14} className="shrink-0" />
-                        <span>Varsel: Denne EPUB-filen vil trolig ikke fungere med Apple Books</span>
-                      </span>
-                      {pendingEpubFile && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={convertingPendingApple || extractingEpubMeta}
-                            onClick={() => handleConvertPendingEpubForApple('local')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                          >
-                            {convertingPendingApple ? (
-                              <Loader2 size={12} className="animate-spin" />
-                            ) : (
-                              <Cpu size={12} />
+                  <div className="space-y-2.5">
+                    {renderProcessingModeBar(true)}
+                    <div className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+                      <div className="font-semibold flex items-center justify-between gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <AlertTriangle size={14} className="shrink-0" />
+                          <span>Varsel: Denne EPUB-filen vil trolig ikke fungere med Apple Books</span>
+                        </span>
+                        {pendingEpubFile && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={convertingPendingApple || extractingEpubMeta}
+                              onClick={() => handleConvertPendingEpubForApple()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              {convertingPendingApple ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : usingClientEngine && clientCaps.hardwareAccelerated ? (
+                                <Zap size={12} />
+                              ) : usingClientEngine ? (
+                                <Cpu size={12} />
+                              ) : (
+                                <Cloud size={12} />
+                              )}
+                              <span>
+                                {convertingPendingApple
+                                  ? 'Konverterer...'
+                                  : usingClientEngine
+                                  ? 'Konverter lokalt for Apple Books'
+                                  : 'Konverter i skyen for Apple Books'}
+                              </span>
+                            </button>
+                            {usingClientEngine && (
+                              <button
+                                type="button"
+                                disabled={convertingPendingApple || extractingEpubMeta}
+                                onClick={() => handleConvertPendingEpubForApple('server')}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                              >
+                                <Cloud size={12} />
+                                <span>På server</span>
+                              </button>
                             )}
-                            <span>
-                              {convertingPendingApple ? 'Konverterer...' : 'Konverter på din PC/Mac (rask)'}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={convertingPendingApple || extractingEpubMeta}
-                            onClick={() => handleConvertPendingEpubForApple('server')}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                          >
-                            <Wand2 size={12} />
-                            <span>På server</span>
-                          </button>
-                        </div>
+                          </div>
+                        )}
+                      </div>
+                      <ul className="list-disc pl-5 space-y-0.5 text-[11px] opacity-90">
+                        {pendingAppleReport.issues.map((issue, idx) => (
+                          <li key={idx}>{issue}</li>
+                        ))}
+                      </ul>
+                      {pendingEpubFile && (
+                        <p className="text-[11px] opacity-80">
+                          {convertingPendingApple && appleConversionProgress
+                            ? appleConversionProgress
+                            : 'Konverteringen oppgraderer til EPUB 3, gjør OGG/Opus/WAV/FLAC om til MP3 og legger til manglende varighetsmetadata.'}
+                        </p>
                       )}
                     </div>
-                    <ul className="list-disc pl-5 space-y-0.5 text-[11px] opacity-90">
-                      {pendingAppleReport.issues.map((issue, idx) => (
-                        <li key={idx}>{issue}</li>
-                      ))}
-                    </ul>
-                    {pendingEpubFile && (
-                      <p className="text-[11px] opacity-80">
-                        {convertingPendingApple && appleConversionProgress
-                          ? appleConversionProgress
-                          : 'Konverteringen oppgraderer til EPUB 3, gjør OGG/Opus/WAV/FLAC om til MP3 og legger til manglende varighetsmetadata.'}
-                      </p>
-                    )}
                   </div>
                 )}
 
@@ -2083,6 +2317,7 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
+            {renderProcessingModeBar(false)}
             {(incompatibleBooksCount > 0 || uncheckedStorageBooksCount > 0) && (
               <div
                 className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
@@ -2283,30 +2518,41 @@ export const DigitalGiftsTab: React.FC<DigitalGiftsTabProps> = ({
                           </span>
                           {book.epubSourceType === 'storage' && (
                             <div className="flex flex-wrap items-center gap-2">
+                              {renderProcessingIndicatorIcon(13)}
                               <button
                                 type="button"
                                 disabled={isConvertingThisApple || isCheckingThisApple || checkingAllApple}
-                                onClick={() => handleConvertLibraryBookForApple(book, 'local')}
+                                onClick={() => handleConvertLibraryBookForApple(book)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                               >
                                 {isConvertingThisApple ? (
                                   <Loader2 size={12} className="animate-spin" />
-                                ) : (
+                                ) : usingClientEngine && clientCaps.hardwareAccelerated ? (
+                                  <Zap size={12} />
+                                ) : usingClientEngine ? (
                                   <Cpu size={12} />
+                                ) : (
+                                  <Cloud size={12} />
                                 )}
                                 <span>
-                                  {isConvertingThisApple ? 'Konverterer...' : 'Konverter på din PC/Mac (rask)'}
+                                  {isConvertingThisApple
+                                    ? 'Konverterer...'
+                                    : usingClientEngine
+                                    ? 'Konverter lokalt for Apple Books'
+                                    : 'Konverter i skyen for Apple Books'}
                                 </span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={isConvertingThisApple || isCheckingThisApple || checkingAllApple}
-                                onClick={() => handleConvertLibraryBookForApple(book, 'server')}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                              >
-                                <Wand2 size={12} />
-                                <span>På server</span>
-                              </button>
+                              {usingClientEngine && (
+                                <button
+                                  type="button"
+                                  disabled={isConvertingThisApple || isCheckingThisApple || checkingAllApple}
+                                  onClick={() => handleConvertLibraryBookForApple(book, 'server')}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Cloud size={12} />
+                                  <span>På server</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isCheckingThisApple || isConvertingThisApple}
