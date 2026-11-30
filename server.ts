@@ -82,7 +82,7 @@ async function startServer() {
   let vite: any;
   if (process.env.NODE_ENV !== "production") {
     vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: "spa",
     });
   }

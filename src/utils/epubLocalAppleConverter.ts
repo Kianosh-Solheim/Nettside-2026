@@ -54,15 +54,22 @@ export function detectClientProcessingCapabilities(): ClientProcessingCapabiliti
   if (typeof document !== 'undefined') {
     try {
       const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
       const gl = (canvas.getContext('webgl2') ||
         canvas.getContext('webgl') ||
         canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null;
       if (gl) {
         webglAvailable = true;
-        const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
-        const rawRenderer = debugInfo
-          ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)
-          : gl.getParameter(gl.RENDERER);
+        let rawRenderer = gl.getParameter(gl.RENDERER);
+        const isFirefox =
+          typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent);
+        if (!isFirefox) {
+          const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+          if (debugInfo) {
+            rawRenderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || rawRenderer;
+          }
+        }
         if (typeof rawRenderer === 'string' && rawRenderer.trim()) {
           gpuRenderer = rawRenderer.trim();
           isSoftwareRenderer =
@@ -70,7 +77,8 @@ export function detectClientProcessingCapabilities(): ClientProcessingCapabiliti
               gpuRenderer
             );
         }
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        canvas.width = 0;
+        canvas.height = 0;
       }
     } catch {
       webglAvailable = false;
